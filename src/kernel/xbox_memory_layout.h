@@ -271,6 +271,10 @@ void xbox_GuestSleep(DWORD ms);
  * xbox_GuestLockLeave), 0 if the lock is off or the wait ran out -- the guest
  * code runs either way, as an interrupt would. */
 int  xbox_GuestLockEnterTimed(DWORD ms);
+/* The same without waiting at all: 1 if taken (then xbox_GuestLockLeave), 0
+ * if a guest thread holds it, -1 if the lock is off. For work that can be left
+ * to a later moment rather than wait (the network card's early wake). */
+int  xbox_GuestLockTryEnter(void);
 /* The same for a call into guest code made from inside the runtime, on
  * whatever thread: a guest thread (one that took xbox_GuestLockEnter) waits
  * unbounded, as after a kernel call; a host thread waits at most host_ms. */

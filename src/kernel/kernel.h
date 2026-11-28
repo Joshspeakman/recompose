@@ -904,6 +904,9 @@ VOID    __fastcall xbox_KfLowerIrql(KIRQL NewIrql);
 KIRQL   __stdcall xbox_KeRaiseIrqlToDpcLevel(void);
 /* DISPATCH_LEVEL across threads: the DPC runner takes it (kernel_hal.c). */
 int     xbox_DispatchLockEnterTimed(DWORD ms);
+/* Without waiting: 1 if taken (then xbox_DispatchLockLeave), 0 if a thread is
+ * at DISPATCH_LEVEL, -1 if the lock is off. */
+int     xbox_DispatchLockTryEnter(void);
 void    xbox_DispatchLockLeave(void);
 
 VOID    __stdcall xbox_KeStallExecutionProcessor(ULONG MicroSeconds);

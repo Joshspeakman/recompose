@@ -1910,6 +1910,17 @@ int xbox_GuestLockDrop(void)
  * Returns 1 if the lock was taken (pair with xbox_GuestLockLeave), 0 if the
  * lock is off or the bound passed. Recursive: a thread that already holds it
  * gets it at once. */
+int xbox_GuestLockTryEnter(void)
+{
+    if (!xbox_GuestLockOn() || !g_guest_cs_ready)
+        return -1;
+    if (!TryEnterCriticalSection(&g_guest_cs))
+        return 0;
+    if (g_guest_depth++ == 0)
+        guest_took();
+    return 1;
+}
+
 int xbox_GuestLockEnterTimed(DWORD ms)
 {
     ULONGLONG deadline;

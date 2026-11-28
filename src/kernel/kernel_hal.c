@@ -102,6 +102,13 @@ static void dispatch_transition(KIRQL old, KIRQL now)
  * raise/lower pairs feeding it: a title that raises and never lowers, or
  * blocks while raised, would otherwise stop every DPC for the rest of the
  * run. Past the bound the DPCs run anyway and the first time says so. */
+int xbox_DispatchLockTryEnter(void)
+{
+    if (!dispatch_lock_on())
+        return -1;
+    return TryEnterCriticalSection(&g_dispatch_cs) ? 1 : 0;
+}
+
 int xbox_DispatchLockEnterTimed(DWORD ms)
 {
     ULONGLONG deadline;

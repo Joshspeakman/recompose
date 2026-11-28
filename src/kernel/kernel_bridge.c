@@ -3346,12 +3346,20 @@ void xbox_NicWake(void)
         SetEvent(g_nic_wake);
 }
 
+static void kernel_nic_irq(void);
+
 static void kernel_nic_tick(void)
+{
+    xbox_NicTick();
+    kernel_nic_irq();
+}
+
+/* The card's interrupt, if it has one pending: its ISR, which is guest code. */
+static void kernel_nic_irq(void)
 {
     static unsigned n;
     int claimed;
 
-    xbox_NicTick();
     if (!xbox_NicIrqPending() || !xbox_GetConnectedInterrupt(NIC_VECTOR))
         return;
     claimed = kernel_raise_interrupt(NIC_VECTOR);
@@ -3708,12 +3716,30 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
                         }
                         if (r != HOST_WAIT_EVENT)
                             break;
-                        kernel_nic_tick();
+                        /* The frames go to the card at once: that is host
+                         * work. Its interrupt and the deferred work after it
+                         * are guest code, and on an ARM host the guest lock
+                         * may be held by a guest thread mid-frame; waiting
+                         * for it here would hold the frame clock for up to
+                         * the 100 ms bound (and every frame behind it). Only
+                         * if the lock is free now; otherwise the vblank below
+                         * delivers them, as before the wake. */
+                        xbox_NicTick();
                         {
-                            int held = xbox_DispatchLockEnterTimed(100);
-                            kernel_drain_dpcs();
-                            if (held)
-                                xbox_DispatchLockLeave();
+                            /* The locks in their usual order, dispatch then
+                             * guest, neither waited for. */
+                            int disp = xbox_DispatchLockTryEnter(), guest = 0;
+                            if (disp != 0) {
+                                guest = xbox_GuestLockTryEnter();
+                                if (guest != 0) {
+                                    kernel_nic_irq();
+                                    kernel_drain_dpcs();
+                                    if (guest > 0)
+                                        xbox_GuestLockLeave();
+                                }
+                                if (disp > 0)
+                                    xbox_DispatchLockLeave();
+                            }
                         }
                     }
                 } else if (hires) {
