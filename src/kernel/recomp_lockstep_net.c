@@ -183,6 +183,7 @@ static struct {
     uint32_t hold_every;              /* frames between holds: 120, doubled while they do nothing */
     double hold_lead;                 /* lead_self before the last hold; 1e9: none to judge */
     uint64_t frame_us;                /* when the last frame began */
+    double wait_avg_ms;               /* this machine's wait for the other's controller, averaged */
     char refused[160];
     /* the host's saves: its snapshot (host) or what has arrived (joiner) */
     uint8_t *saves;
@@ -1814,7 +1815,13 @@ void lsnet_frame(uint32_t tick, const RecompLockstepPad *local_now, int have_che
      * chance, the wait between them doubles, up to ten seconds, so a game
      * that makes up frames some other way pays little for them. A pause of a
      * fifth of a second or more (a level loading) starts it all afresh: what
-     * was true before it need not be after. */
+     * was true before it need not be after. And no hold while this machine's
+     * waits average over 4 ms a frame: a machine ahead by phase gets the
+     * other's controller just about as its frame begins and waits a fraction
+     * of a millisecond, while one whose partner is running slow (loading) or
+     * whose network is having a bad moment waits far longer, and holding
+     * back then only adds to its wait (a Mac joiner held twice while the
+     * Windows host loaded, 28 November 2026). */
     if (g.started && g.have_peer && !g.gone) {
         uint64_t now = now_us();
         if (!g.hold_every || (g.frame_us && now - g.frame_us > 200000u)) {
@@ -1828,7 +1835,8 @@ void lsnet_frame(uint32_t tick, const RecompLockstepPad *local_now, int have_che
         if (g.hold_cooldown)
             g.hold_cooldown--;
         if (g.balance && !g.hold_cooldown && tick > 4u * g.delay + 120u && g.lead_self_n >= 120 &&
-            g.lead_other_n >= 60 && g.lead_other - g.lead_self >= 2.0 && g.lead_other >= 1.0) {
+            g.lead_other_n >= 60 && g.lead_other - g.lead_self >= 2.0 && g.lead_other >= 1.0 &&
+            g.wait_avg_ms < 4.0) {
             uint64_t t0 = now_us();
             if (g.hold_lead < 1e8)
                 g.hold_every = g.lead_self - g.hold_lead >= 0.5 ? 120u
@@ -1852,7 +1860,7 @@ void lsnet_frame(uint32_t tick, const RecompLockstepPad *local_now, int have_che
             g.hold_lead = 1e9;
         }
     }
-    if (st.on && g.remote_upto < tick && !g.gone)
+    if (g.remote_upto < tick && !g.gone)
         wait_t0 = now_us();
     /* Wait for the other player's controller for this frame. */
     while (g.remote_upto < tick && !g.gone) {
@@ -1890,8 +1898,11 @@ void lsnet_frame(uint32_t tick, const RecompLockstepPad *local_now, int have_che
         snprintf(st, sizeof st, "online co-op, player %u, with %s", g.local_port + 1u, a);
         status(st);
     }
-    if (g.have_peer && !g.gone && g.started)
-        stats_frame_locked(tick, lead, wait_t0 ? now_us() - wait_t0 : 0);
+    if (g.have_peer && !g.gone && g.started) {
+        uint64_t waited = wait_t0 ? now_us() - wait_t0 : 0;
+        g.wait_avg_ms += ((double)waited / 1000.0 - g.wait_avg_ms) / 16.0;
+        stats_frame_locked(tick, lead, waited);
+    }
     for (t = 0; t < RECOMP_LOCKSTEP_PORTS; t++)
         memset(&pads_out[t], 0, sizeof pads_out[t]);
     pads_out[g.local_port] = g.local[tick % RING];
