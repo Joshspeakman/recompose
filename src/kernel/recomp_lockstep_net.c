@@ -183,7 +183,11 @@ static struct {
     uint32_t hold_every;              /* frames between holds: 120, doubled while they do nothing */
     double hold_lead;                 /* lead_self before the last hold; 1e9: none to judge */
     uint64_t frame_us;                /* when the last frame began */
-    double wait_avg_ms;               /* this machine's wait for the other's controller, averaged */
+    /* The other machine's frame rate, from the frames its INPUTs carry:
+     * over the last second, and that averaged over about the last 15. */
+    uint64_t other_t0_us;
+    uint32_t other_tick0, other_tick;
+    double other_fps, other_fps_avg;
     char refused[160];
     /* the host's saves: its snapshot (host) or what has arrived (joiner) */
     uint8_t *saves;
@@ -973,7 +977,20 @@ static void on_input_locked(const uint8_t *b, int n)
     if (count && g.started && first + count - 1 > 2u * g.delay) {
         int32_t their_tick = (int32_t)(first + count - 1 - g.delay);
         double l = (double)(int32_t)(ack - (uint32_t)their_tick);
+        uint64_t now = now_us();
         g.lead_other = g.lead_other_n++ ? g.lead_other + (l - g.lead_other) / 32.0 : l;
+        if ((uint32_t)their_tick > g.other_tick)
+            g.other_tick = (uint32_t)their_tick;
+        if (!g.other_t0_us || g.other_tick < g.other_tick0) {
+            g.other_t0_us = now;
+            g.other_tick0 = g.other_tick;
+        } else if (now - g.other_t0_us >= 1000000u) {
+            g.other_fps = (double)(g.other_tick - g.other_tick0) * 1e6 / (double)(now - g.other_t0_us);
+            g.other_fps_avg = g.other_fps_avg > 0.0 ? g.other_fps_avg + (g.other_fps - g.other_fps_avg) / 16.0
+                                                    : g.other_fps;
+            g.other_t0_us = now;
+            g.other_tick0 = g.other_tick;
+        }
     }
     for (i = 0; i < count; i++) {
         uint32_t t = first + i;
@@ -1815,13 +1832,15 @@ void lsnet_frame(uint32_t tick, const RecompLockstepPad *local_now, int have_che
      * chance, the wait between them doubles, up to ten seconds, so a game
      * that makes up frames some other way pays little for them. A pause of a
      * fifth of a second or more (a level loading) starts it all afresh: what
-     * was true before it need not be after. And no hold while this machine's
-     * waits average over 4 ms a frame: a machine ahead by phase gets the
-     * other's controller just about as its frame begins and waits a fraction
-     * of a millisecond, while one whose partner is running slow (loading) or
-     * whose network is having a bad moment waits far longer, and holding
-     * back then only adds to its wait (a Mac joiner held twice while the
-     * Windows host loaded, 28 November 2026). */
+     * was true before it need not be after. And no hold while the other
+     * machine runs slow: when its frames over the last second (from what
+     * its INPUTs carry) fall under 90% of its own longer average -- a level
+     * loading there, or the network holding its messages back -- this one's
+     * lead fell because of that, not because it ran ahead, and holding only
+     * adds to its wait (a Mac joiner held twice while the Windows host
+     * loaded, 28 November 2026). Not this machine's own waits: one ahead by
+     * half a frame waits about 8 ms at every frame and a hold is just what
+     * it needs (a Mac joining a Linux host). */
     if (g.started && g.have_peer && !g.gone) {
         uint64_t now = now_us();
         if (!g.hold_every || (g.frame_us && now - g.frame_us > 200000u)) {
@@ -1836,7 +1855,7 @@ void lsnet_frame(uint32_t tick, const RecompLockstepPad *local_now, int have_che
             g.hold_cooldown--;
         if (g.balance && !g.hold_cooldown && tick > 4u * g.delay + 120u && g.lead_self_n >= 120 &&
             g.lead_other_n >= 60 && g.lead_other - g.lead_self >= 2.0 && g.lead_other >= 1.0 &&
-            g.wait_avg_ms < 4.0) {
+            g.other_fps > 0.0 && g.other_fps >= 0.9 * g.other_fps_avg) {
             uint64_t t0 = now_us();
             if (g.hold_lead < 1e8)
                 g.hold_every = g.lead_self - g.hold_lead >= 0.5 ? 120u
@@ -1900,7 +1919,6 @@ void lsnet_frame(uint32_t tick, const RecompLockstepPad *local_now, int have_che
     }
     if (g.have_peer && !g.gone && g.started) {
         uint64_t waited = wait_t0 ? now_us() - wait_t0 : 0;
-        g.wait_avg_ms += ((double)waited / 1000.0 - g.wait_avg_ms) / 16.0;
         stats_frame_locked(tick, lead, waited);
     }
     for (t = 0; t < RECOMP_LOCKSTEP_PORTS; t++)

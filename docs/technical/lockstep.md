@@ -147,12 +147,13 @@ two seconds apart. A hold is two frame periods, since the flip gate presents
 a late frame at once and the next still makes its vblank: one period is made
 up straight away. If a hold does not raise the lead by half a frame, the wait
 before the next doubles, up to ten seconds; a pause of a fifth of a second
-(a level loading) starts afresh. There is no hold while the machine's waits
-average over 4 ms a frame: one ahead by phase gets the other's controller
-about as its frame begins and waits a fraction of a millisecond, while one
-whose partner is running slow or whose network is having a bad moment waits
-far longer, and a hold would only add to that. `RECOMP_LOCKSTEP_BALANCE=0`
-turns it off.
+(a level loading) starts afresh. There is no hold while the other machine
+runs slow: its frames over the last second, from what its INPUTs carry,
+under 90% of its own longer average (a level loading there, or the network
+holding its messages back). Then this machine's lead fell because of the
+other, and a hold would only add to its wait. This machine's own waits do
+not tell: one ahead by half a frame waits about 8 ms at every frame, and
+a hold is what it needs. `RECOMP_LOCKSTEP_BALANCE=0` turns it off.
 `RECOMP_LOCKSTEP_STATS=1` logs every 600 frames: frames that waited and for
 how long, waits over 8 ms, frames more than 25 ms apart (a missed vblank),
 both leads, and the holds.
