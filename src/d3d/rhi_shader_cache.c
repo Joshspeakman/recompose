@@ -253,14 +253,118 @@ done:
     return ok;
 }
 
+/* The disk write goes to a writer thread. A put comes from inside a draw, on
+ * whichever guest thread draws; on an ARM host that thread holds the guest
+ * lock, and a write to a slow disk (an external drive, an fclose that waits
+ * on it) held the lock -- and every interrupt and the vblank behind it -- for
+ * up to most of a second at a level's first draws. The bytes are copied and
+ * the put returns; a write lost at exit only means that shader compiles again
+ * next run. */
+typedef struct PutJob {
+    struct PutJob *next;
+    char           path[1024];
+    uint32_t       hdr[4];
+    char          *key;         /* the key text, hdr[2] bytes */
+    void          *blob;        /* hdr[3] bytes */
+} PutJob;
+
+static PutJob *g_put_head, *g_put_tail;
+static int     g_put_count, g_put_started;
+#define PUT_QUEUE_MAX 512       /* past this the put writes in place, as before */
+
+#if defined(_WIN32)
+static SRWLOCK            g_put_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE g_put_cv = CONDITION_VARIABLE_INIT;
+#  define put_lock()    AcquireSRWLockExclusive(&g_put_lock)
+#  define put_unlock()  ReleaseSRWLockExclusive(&g_put_lock)
+#  define put_wait()    SleepConditionVariableSRW(&g_put_cv, &g_put_lock, INFINITE, 0)
+#  define put_signal()  WakeConditionVariable(&g_put_cv)
+#else
+static pthread_mutex_t g_put_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_put_cv = PTHREAD_COND_INITIALIZER;
+#  define put_lock()    pthread_mutex_lock(&g_put_lock)
+#  define put_unlock()  pthread_mutex_unlock(&g_put_lock)
+#  define put_wait()    pthread_cond_wait(&g_put_cv, &g_put_lock)
+#  define put_signal()  pthread_cond_signal(&g_put_cv)
+#endif
+
+static void put_write(PutJob *j)
+{
+    char tmp[1100];
+    FILE *f;
+    int ok;
+
+    snprintf(tmp, sizeof tmp, "%s.%lu.tmp", j->path, writer_id());
+    f = fopen(tmp, "wb");
+    if (!f)
+        return;
+    ok = fwrite(j->hdr, sizeof j->hdr, 1, f) == 1 && fwrite(j->key, 1, j->hdr[2], f) == j->hdr[2] &&
+         fwrite(j->blob, 1, j->hdr[3], f) == j->hdr[3];
+    ok = (fclose(f) == 0) && ok;
+    if (!ok || !replace_file(tmp, j->path))
+        remove_file(tmp);
+    else
+        note("written to disk", count_up(&g_writes));
+}
+
+static void put_free(PutJob *j)
+{
+    free(j->key);
+    free(j->blob);
+    free(j);
+}
+
+#if defined(_WIN32)
+static DWORD WINAPI put_writer(LPVOID arg)
+#else
+static void *put_writer(void *arg)
+#endif
+{
+    (void)arg;
+    for (;;) {
+        PutJob *j;
+        put_lock();
+        while (!g_put_head)
+            put_wait();
+        j = g_put_head;
+        g_put_head = j->next;
+        if (!g_put_head)
+            g_put_tail = NULL;
+        g_put_count--;
+        put_unlock();
+        put_write(j);
+        put_free(j);
+    }
+#if defined(_WIN32)
+    return 0;
+#else
+    return NULL;
+#endif
+}
+
+/* Called with g_put_lock held. */
+static int put_start_writer(void)
+{
+#if defined(_WIN32)
+    HANDLE t = CreateThread(NULL, 0, put_writer, NULL, 0, NULL);
+    if (!t)
+        return 0;
+    CloseHandle(t);
+#else
+    pthread_t t;
+    if (pthread_create(&t, NULL, put_writer, NULL) != 0)
+        return 0;
+    pthread_detach(t);
+#endif
+    return 1;
+}
+
 void rhi_shader_cache_put(const RhiShaderSource *src, const char *backend,
                           const void *blob, size_t bytes)
 {
     KeyText k;
-    char path[1024], tmp[1100];
-    FILE *f;
-    uint32_t hdr[4];
-    int ok;
+    PutJob *j;
+    int queued = 0;
 
     if (!cache_enabled() || !src || !src->hlsl || !blob || !bytes)
         return;
@@ -268,28 +372,39 @@ void rhi_shader_cache_put(const RhiShaderSource *src, const char *backend,
         free(k.p);
         return;
     }
-    if (!cache_path(backend, &k, path, sizeof path)) {
+    j = (PutJob *)calloc(1, sizeof *j);
+    if (!j || !cache_path(backend, &k, j->path, sizeof j->path) ||
+        !(j->blob = malloc(bytes))) {
+        if (j)
+            put_free(j);
         free(k.p);
         return;
     }
-    snprintf(tmp, sizeof tmp, "%s.%lu.tmp", path, writer_id());
-    f = fopen(tmp, "wb");
-    if (!f) {
-        free(k.p);
-        return;
+    j->hdr[0] = CACHE_MAGIC;
+    j->hdr[1] = CACHE_VERSION;
+    j->hdr[2] = (uint32_t)k.n;
+    j->hdr[3] = (uint32_t)bytes;
+    j->key = k.p;               /* the job owns it now */
+    memcpy(j->blob, blob, bytes);
+
+    put_lock();
+    if (!g_put_started)
+        g_put_started = put_start_writer() ? 1 : -1;
+    if (g_put_started > 0 && g_put_count < PUT_QUEUE_MAX) {
+        if (g_put_tail)
+            g_put_tail->next = j;
+        else
+            g_put_head = j;
+        g_put_tail = j;
+        g_put_count++;
+        put_signal();
+        queued = 1;
     }
-    hdr[0] = CACHE_MAGIC;
-    hdr[1] = CACHE_VERSION;
-    hdr[2] = (uint32_t)k.n;
-    hdr[3] = (uint32_t)bytes;
-    ok = fwrite(hdr, sizeof hdr, 1, f) == 1 && fwrite(k.p, 1, k.n, f) == k.n &&
-         fwrite(blob, 1, bytes, f) == bytes;
-    ok = (fclose(f) == 0) && ok;
-    if (!ok || !replace_file(tmp, path))
-        remove_file(tmp);
-    else
-        note("written to disk", count_up(&g_writes));
-    free(k.p);
+    put_unlock();
+    if (!queued) {              /* no writer thread, or a long queue: in place */
+        put_write(j);
+        put_free(j);
+    }
 }
 
 int rhi_cache_file_write(const char *path, const void *data, size_t n)
