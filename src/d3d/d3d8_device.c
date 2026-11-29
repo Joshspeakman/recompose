@@ -369,7 +369,13 @@ void xbox_D3D8SetTickSource(uint32_t (*tick)(void))
  * at each of those ticks (xbox_D3D8SetTickSource), named <prefix>t<tick>.bmp
  * -- the same frames whatever the resolution or the renderer, for a replayed
  * recording. An entry <a>-<b> is every tick from a to b, <a>-<b>/<n> every
- * n-th. */
+ * n-th.
+ *
+ * Each dump is written here, inside the present, on the drawing thread: with
+ * the guest lock on (an ARM host) a write to a slow disk holds it, and the
+ * vblank and every interrupt with it, for as long as the write takes. Timings
+ * taken with a dump on (frame pacing, the guest lock, the network) can show
+ * stalls the game does not have. */
 #define DUMP_TICKS_MAX 8192
 static BOOL g_interp_on;        /* an in-between frame is being drawn (below) */
 
