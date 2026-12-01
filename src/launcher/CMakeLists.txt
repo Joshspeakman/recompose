@@ -37,6 +37,7 @@ function(recomp_add_launcher TARGET GAME_EXE)
             ${_dir}/launcher_theme_gdi.c
             ${_dir}/launcher_bindings.c
             ${_dir}/launcher_art.c
+            ${_dir}/launcher_edgegap.c
             ${_dir}/launcher_image.c
             ${_dir}/launcher_extras.c
         )
@@ -58,6 +59,7 @@ function(recomp_add_launcher TARGET GAME_EXE)
             ${_dir}/launcher_theme_coretext.c
             ${_dir}/launcher_bindings.c
             ${_dir}/launcher_art.c
+            ${_dir}/launcher_edgegap.c
             ${_dir}/launcher_image.c
             ${_dir}/launcher_extras.c
         )
@@ -80,6 +82,7 @@ function(recomp_add_launcher TARGET GAME_EXE)
             ${_dir}/launcher_theme_freetype.c
             ${_dir}/launcher_bindings.c
             ${_dir}/launcher_art.c
+            ${_dir}/launcher_edgegap.c
             ${_dir}/launcher_image.c
             ${_dir}/launcher_extras.c
         )

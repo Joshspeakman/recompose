@@ -362,6 +362,9 @@ void recomp_settings_defaults(RecompSettings *s)
     s->syslink_port      = RECOMP_SYSLINK_DEFAULT_PORT;
     s->syslink_upnp      = 1;
     snprintf(s->online_via, sizeof s->online_via, "direct");
+    snprintf(s->online_from, sizeof s->online_from, "fly");
+    snprintf(s->edgegap_app, sizeof s->edgegap_app, "recompose-online-server");
+    snprintf(s->edgegap_version, sizeof s->edgegap_version, "v1");
     snprintf(s->coop, sizeof s->coop, "off");
     s->coop_port         = RECOMP_COOP_DEFAULT_PORT;
     if (g_title_settings) {
@@ -477,6 +480,14 @@ static void settings_from_table(RecompSettings *s)
         snprintf(s->online_server, sizeof s->online_server, "%s", v);
     if ((v = from_table("online_via")) != NULL)
         snprintf(s->online_via, sizeof s->online_via, "%s", v);
+    if ((v = from_table("online_from")) != NULL)
+        snprintf(s->online_from, sizeof s->online_from, "%s", v);
+    if ((v = from_table("lobby_url")) != NULL)
+        snprintf(s->lobby_url, sizeof s->lobby_url, "%s", v);
+    if ((v = from_table("edgegap_app")) != NULL && *v)
+        snprintf(s->edgegap_app, sizeof s->edgegap_app, "%s", v);
+    if ((v = from_table("edgegap_version")) != NULL && *v)
+        snprintf(s->edgegap_version, sizeof s->edgegap_version, "%s", v);
 }
 
 int recomp_settings_read(const char *path, RecompSettings *s)
@@ -540,6 +551,7 @@ static const char *const k_written_keys[] = {
     "mouse_look", "mouse_sensitivity", "mouse_invert", "crosshair", "touch_controls", "touch_opacity", "touch_scale",
     "game_dir", "syslink", "syslink_host", "syslink_port", "syslink_code", "syslink_upnp",
     "coop", "coop_port", "online_server", "online_via",
+    "online_from", "lobby_url", "edgegap_app", "edgegap_version",
 };
 
 /* The lines of the file at `path` whose key is not one of those, joined;
@@ -853,6 +865,22 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
         fprintf(f, "online_server = %s\n", s->online_server);
     else
         fprintf(f, "# online_server =\n");
+    fprintf(f,
+        "#\n"
+        "# Where the launcher gets that server: fly (the address above: on Fly.io,\n"
+        "# or anywhere), edgegap (a running Edgegap server's address and port),\n"
+        "# lobby (a group's lobby starts or finds it), account (hosting starts one\n"
+        "# on your own Edgegap account). The lobby's passphrase and the account's\n"
+        "# token are never in this file.\n"
+        "online_from = %s\n",
+        s->online_from[0] ? s->online_from : "fly");
+    if (s->lobby_url[0])
+        fprintf(f, "lobby_url = %s\n", s->lobby_url);
+    else
+        fprintf(f, "# lobby_url =\n");
+    fprintf(f, "edgegap_app = %s\nedgegap_version = %s\n",
+            s->edgegap_app[0] ? s->edgegap_app : "recompose-online-server",
+            s->edgegap_version[0] ? s->edgegap_version : "v1");
 
     kept_write(f, kept);
     free(kept);

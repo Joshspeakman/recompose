@@ -27,14 +27,23 @@ Online co-op ('X' 'R' ...  then 'X' 'L' 'S' ...): the server pairs a host and a 
 A session code is required in both (at least four characters): the server is open to
 anyone who knows its address, and the code is what keeps strangers out of a session.
 Standard library only.
+
+Where it receives: --bind (or BIND) when given; on Fly.io (FLY_APP_NAME set), the address
+fly-global-services, as Fly's UDP routing needs; anywhere else, every address. On Edgegap
+(ARBITRIUM_DELETE_URL set) it stops its own deployment after EDGEGAP_IDLE_MINUTES (10)
+with no session and nothing received. SIGTERM (a stop, a deploy, Edgegap's time limit)
+ends it at once, with exit status 0.
 """
 import argparse
 import heapq
 import os
 import select
+import signal
 import socket
 import sys
+import threading
 import time
+import urllib.request
 
 DEFAULT_PORT = 27630
 
@@ -327,11 +336,34 @@ class Server:
             self.stats.update({'in': 0, 'out': 0, 'since': time.time()})
 
 
+def edgegap_self_stop():
+    """On Edgegap: a function that stops this deployment (its injected ARBITRIUM_DELETE_URL and
+    ARBITRIUM_DELETE_TOKEN), else None."""
+    url, token = os.environ.get('ARBITRIUM_DELETE_URL', ''), os.environ.get('ARBITRIUM_DELETE_TOKEN', '')
+    if not url or not token:
+        return None
+
+    def stop():
+        try:
+            req = urllib.request.Request(url, method='DELETE', headers={'Authorization': token})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                log('self-stop: Edgegap answered %d' % r.status)
+        except Exception as e:                  # Edgegap's own time limit still ends it
+            log('self-stop failed: %s' % e)
+    return stop
+
+
+def default_bind():
+    if os.environ.get('BIND'):
+        return os.environ['BIND']
+    return 'fly-global-services' if os.environ.get('FLY_APP_NAME') else '0.0.0.0'
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--port', type=int, default=int(os.environ.get('PORT', DEFAULT_PORT)))
-    ap.add_argument('--bind', default=os.environ.get('BIND', '0.0.0.0'),
-                    help='the address to receive on (on Fly.io: fly-global-services)')
+    ap.add_argument('--bind', default=default_bind(),
+                    help='the address to receive on (on Fly.io, found by itself: fly-global-services)')
     ap.add_argument('--sim-delay-ms', type=int, default=0, help='testing: hold every message back')
     ap.add_argument('--sim-loss', type=int, default=0, help='testing: drop this percentage')
     ap.add_argument('--sim-jitter-ms', type=int, default=0,
@@ -349,7 +381,16 @@ def main():
     s = Server(sock, a.sim_delay_ms, a.sim_loss, a.sim_jitter_ms)
     s.report_every = max(5, a.report_every)
     last_house = time.monotonic()
-    while True:
+    stopping = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda signum, _f: stopping.append(signum))
+    self_stop = edgegap_self_stop()
+    idle_s = float(os.environ.get('EDGEGAP_IDLE_MINUTES', '10') or 10) * 60
+    last_heard = time.monotonic()
+    if self_stop:
+        log('on Edgegap: deployment %s; it stops itself after %g minutes with nobody here'
+            % (os.environ.get('ARBITRIUM_REQUEST_ID', '?'), idle_s / 60))
+    while not stopping:
         timeout = 1.0
         if s.queue:
             timeout = max(0.0, min(timeout, s.queue[0][0] - time.monotonic()))
@@ -363,16 +404,26 @@ def main():
                 except OSError:
                     break
                 s.receive(b, addr)
+                last_heard = time.monotonic()
                 sock.setblocking(False)
             sock.setblocking(True)
         s.flush()
         if time.monotonic() - last_house >= 1.0:
             s.housekeeping()
             last_house = time.monotonic()
+            if s.links or s.pairs:
+                last_heard = last_house
+            elif self_stop and last_house - last_heard > idle_s:
+                log('nobody here for %g minutes: stopping this deployment' % (idle_s / 60))
+                threading.Thread(target=self_stop, daemon=True).start()
+                self_stop = None                  # once; Edgegap's SIGTERM follows
+    log('%s: closing' % signal.Signals(stopping[0]).name)
+    sock.close()
 
 
 if __name__ == '__main__':
     try:
         main()
     except KeyboardInterrupt:
-        sys.exit(0)
+        pass
+    sys.exit(0)

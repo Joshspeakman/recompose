@@ -281,6 +281,18 @@ typedef struct RecompSettings {
      * default). The session is named by syslink_code. */
     char online_server[128];    /* name or address, [:port] */
     char online_via[8];         /* "direct", "server" */
+
+    /* Where that server comes from (the launcher's; the game reads only the
+     * address it is handed): "fly" (an address typed: on Fly.io, or anywhere),
+     * "edgegap" (a running Edgegap server's address and port), "lobby" (a
+     * group's lobby starts or finds it), "account" (hosting starts one on the
+     * player's own Edgegap account). The lobby's passphrase and the account's
+     * token are never here: the launcher keeps them in the player's own config
+     * folder (launcher_edgegap.c). */
+    char online_from[12];
+    char lobby_url[160];
+    char edgegap_app[64];       /* the app and version the account starts */
+    char edgegap_version[32];
 } RecompSettings;
 
 /* The picture settings' ranges and their neutral values (RecompSettings). */

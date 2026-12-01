@@ -72,6 +72,31 @@ address (UDP does not reach the shared one), the server receiving on the address
 `fly-global-services`, the same port outside and inside (27630), and one machine
 (`--ha=false`): the sessions live in its memory.
 
+## On Edgegap
+
+Edgegap starts a copy of the server when one is wanted, in the location nearest the
+players' public addresses, on a port of its own choosing (the address is always given
+with it: `<id>.pr.edgegap.net:31504`). `edgegap.json` here is its app version: **UDP
+27630** named `gameport`, 0.25 vCPU, 512 MB, restart policy *never*, at most 12 hours
+(Edgegap's own limit is 24). A copy stops its own deployment once nothing has been
+heard and no session is open for `EDGEGAP_IDLE_MINUTES` (10), and SIGTERM ends it with
+exit status 0. On Fly.io the server binds `fly-global-services` by itself (Fly sets
+`FLY_APP_NAME`); on Edgegap and anywhere else it receives on every address.
+
+- **Register the version:** build this folder's `Dockerfile` for `linux/amd64`, push it to
+  `registry.edgegap.com/<project>/recompose-online-server:<a new tag>`, then
+  `python3 edgegap.py version --config edgegap.json --tag <that tag>` with
+  `EDGEGAP_API_TOKEN`, `EDGEGAP_REGISTRY_PROJECT`, `EDGEGAP_REGISTRY_USERNAME` and
+  `EDGEGAP_REGISTRY_TOKEN` set. (A game built on this toolkit may do it from CI: Timeslip's
+  *Edgegap server* workflow, on `server-v*` tags.)
+- **Start one:** `EDGEGAP_API_TOKEN=... python3 edgegap.py deploy --config edgegap.json
+  [--ip <a player's public IP> ...]` waits until it is ready and prints its address and
+  request id; `python3 edgegap.py stop <request id>` stops it.
+- **From the launcher** (Through an online server, *Server from*): *Edgegap* takes a
+  running server's address and port; *Edgegap Lobby* asks a lobby (edgegap-kit's) that
+  holds one Edgegap account for a group; *Your Edgegap* starts a server on the player's
+  own account when they host, and offers to stop it when the game ends.
+
 ## Anywhere else
 
 Any machine your friends can reach on UDP port 27630 works, with Python 3:
