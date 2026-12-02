@@ -40,7 +40,6 @@
 #include "launcher_theme.h"
 #include "launcher_art.h"
 #include "launcher_bindings.h"
-#include "launcher_edgegap.h"
 #ifdef LAUNCHER_GAMES
 #include "launcher_games.h"
 #endif
@@ -115,7 +114,6 @@ typedef struct Row {
     size_t      text_len;
     const char *empty;                  /* ROW_TEXT: shown while there is no text */
     int         digits;                 /* ROW_TEXT: only 0-9 may be typed */
-    int         secret;                 /* ROW_TEXT: shown as dots (a passphrase, a token) */
 } Row;
 
 static const char *const k_frame_caps_console[] = { "adaptive", "60", "30", "0", NULL };
@@ -184,29 +182,12 @@ static const char *const k_link_modes[] = { "off", "host", "join", NULL };
 
 static int           g_link_mode;
 static char          g_port_text[8];
-static Row           g_link_rows[10];
+static Row           g_link_rows[8];
 /* Directly, or through an online server (online_via, online_server): the
  * row that chooses, and whether the rows are a server's. */
 static const char *const k_link_via[] = { "direct", "server", NULL };
 static int           g_link_via;
 #define LINK_VIA_SERVER (g_link_via == 1 && g_link_mode != LINK_OFF && g_link_mode != LINK_BY_HAND)
-/* Through an online server, where it comes from (online_from; launcher_edgegap.h): an address typed (Fly.io, or
- * anywhere), a running Edgegap server's address and port, a group's lobby, or the player's own Edgegap account.
- * The passphrase and token live in the player's config folder, never in the settings file. */
-static const char *const k_link_from[] = { "fly", "edgegap", "lobby", "account", NULL };
-static int           g_link_from;
-#define LINK_FROM_LOBBY (LINK_VIA_SERVER && g_link_from == 2)
-#define LINK_FROM_OWN   (LINK_VIA_SERVER && g_link_from == 3 && LINK_HOSTS(g_link_mode))
-static char          g_passphrase[160], g_token[256], g_secrets_saved[420];
-/* a server this launcher started on the player's account (edgegap-running.json), and its row */
-static char          g_run_rid[40], g_run_addr[192], g_run_where[96];
-static const char *const k_stop_choices[] = { "Keep it running", "Stop it", NULL };
-static int           g_stop_choice;
-static volatile long g_stop_done = -1;  /* -1 nothing asked; 0 stopping; 1 stopped; 2 not */
-static volatile long g_run_gone;        /* the start-up check: 1 when Edgegap says it has stopped */
-/* Play, waiting for the lobby or Edgegap (eg_job); what went wrong, shown until dismissed */
-static int           g_play_waiting, g_eg_failed;
-static volatile long g_cancel_stop = -1;
 static int           g_link_count;
 static char          g_lan_addr[64];    /* this PC on its network */
 static NetUpnpResult g_probe;           /* what the router said */
@@ -359,12 +340,6 @@ static const char *link_via_label(int i)
     return i == 1 ? "Through an online server" : "Directly";
 }
 
-static const char *link_from_label(int i)
-{
-    static const char *const labels[] = { "Fly.io", "Edgegap", "Edgegap Lobby", "Your Edgegap" };
-    return i >= 0 && i < 4 ? labels[i] : labels[0];
-}
-
 static const char *link_mode_label(int i)
 {
     switch (i) {
@@ -399,67 +374,18 @@ static void build_link_rows(void)
         r++;
     }
     if (LINK_VIA_SERVER) {
-        r->label = "Server from";
-        r->help  = "Fly.io: a server's address (on Fly.io, or anywhere). Edgegap: a running"
-                   " server's address and port. Edgegap Lobby: your group's lobby starts it, no"
-                   " account needed. Your Edgegap: hosting starts one on your own account.";
-        r->kind  = ROW_CHOICE; r->choices = k_link_from; r->ival = &g_link_from;
+        r->label = "Server address";
+        r->help  = "The online server everyone uses, like name.fly.dev, with :port if"
+                   " not 27630. Type it, or " LAUNCHER_PASTE_KEY " to paste.";
+        r->kind  = ROW_TEXT; r->text = g_settings.online_server;
+        r->text_len = sizeof g_settings.online_server; r->empty = "type the server's address";
         r++;
-        if (g_link_from == 2) {
-            r->label = "Lobby address";
-            r->help  = "Your group's lobby, like lobby.example.org. Type it, or " LAUNCHER_PASTE_KEY " to paste.";
-            r->kind  = ROW_TEXT; r->text = g_settings.lobby_url;
-            r->text_len = sizeof g_settings.lobby_url; r->empty = "type the lobby's address";
-            r++;
-            r->label = "Passphrase";
-            r->help  = "The words your group chose for its lobby. Kept on this computer only.";
-            r->kind  = ROW_TEXT; r->text = g_passphrase; r->secret = 1;
-            r->text_len = sizeof g_passphrase; r->empty = "type the passphrase";
-            r++;
-        } else if (g_link_from == 3 && LINK_HOSTS(g_link_mode)) {
-            r->label = "API token";
-            r->help  = "Your Edgegap API token (User Settings, Tokens). " LAUNCHER_PASTE_KEY
-                       " pastes it. Kept on this computer only.";
-            r->kind  = ROW_TEXT; r->text = g_token; r->secret = 1;
-            r->text_len = sizeof g_token; r->empty = "paste your Edgegap API token";
-            r++;
-            r->label = "Edgegap app";
-            r->help  = "The app your online server is registered as.";
-            r->kind  = ROW_TEXT; r->text = g_settings.edgegap_app;
-            r->text_len = sizeof g_settings.edgegap_app; r->empty = "recompose-online-server";
-            r++;
-            r->label = "App version";
-            r->help  = "The version to start.";
-            r->kind  = ROW_TEXT; r->text = g_settings.edgegap_version;
-            r->text_len = sizeof g_settings.edgegap_version; r->empty = "v1";
-            r++;
-        } else {
-            r->label = "Server address";
-            r->help  = g_link_from == 1
-                       ? "A running Edgegap server's address with its port, like"
-                         " name.pr.edgegap.net:31504. Type it, or " LAUNCHER_PASTE_KEY " to paste."
-                       : "The online server everyone uses, like name.fly.dev, with :port if"
-                         " not 27630. Type it, or " LAUNCHER_PASTE_KEY " to paste.";
-            r->kind  = ROW_TEXT; r->text = g_settings.online_server;
-            r->text_len = sizeof g_settings.online_server; r->empty = "type the server's address";
-            r++;
-        }
         r->label = "Session code";
-        r->help  = g_link_from == 2 && LINK_JOINS(g_link_mode)
-                   ? "Empty: the lobby gives you the host's. Or type it: at least four characters."
-                   : "Everyone in the game types the same code: it is how the server puts"
-                     " you together, and keeps others out. At least four characters.";
+        r->help  = "Everyone in the game types the same code: it is how the server puts"
+                   " you together, and keeps others out. At least four characters.";
         r->kind  = ROW_TEXT; r->text = g_settings.syslink_code;
-        r->text_len = sizeof g_settings.syslink_code;
-        r->empty = g_link_from == 2 && LINK_JOINS(g_link_mode) ? "empty: the host's" : "type a code";
+        r->text_len = sizeof g_settings.syslink_code; r->empty = "type a code";
         r++;
-        if (g_run_rid[0]) {
-            r->label = "Your server";
-            r->help  = "Running on your Edgegap account, which bills it while it runs. It also stops"
-                       " itself once nobody has been on it for ten minutes.";
-            r->kind  = ROW_CHOICE; r->choices = k_stop_choices; r->ival = &g_stop_choice;
-            r++;
-        }
         g_link_count = (int)(r - g_link_rows);
         return;
     }
@@ -580,21 +506,13 @@ static void row_value(const Row *r, char *out, size_t n)
             snprintf(out, n, "%s", link_mode_label(*r->ival));
         else if (r->ival == &g_link_via)
             snprintf(out, n, "%s", link_via_label(*r->ival));
-        else if (r->ival == &g_link_from)
-            snprintf(out, n, "%s", link_from_label(*r->ival));
-        else if (r->ival == &g_stop_choice)
-            snprintf(out, n, "%s%s%s", lhost_read(&g_stop_done) == 0 ? "Stopping..." : k_stop_choices[*r->ival],
-                     g_run_where[0] ? "  \xc2\xb7  " : "", g_run_where);
         else if (r->ival == &g_frame_cap_index)
             snprintf(out, n, "%s", frame_cap_label(*r->ival));
         else
             snprintf(out, n, "%s", r->choices[*r->ival]);
         break;
     default:
-        if (r->secret && r->text)
-            eg_masked(r->text, out, n);
-        else
-            snprintf(out, n, "%s", r->text ? r->text : "");
+        snprintf(out, n, "%s", r->text ? r->text : "");
         break;
     }
 }
@@ -1403,13 +1321,6 @@ static void settings_load(void)
     }
 #endif
     g_link_via = strcasecmp(g_settings.online_via, "server") == 0 ? 1 : 0;
-    g_link_from = 0;
-    {
-        int i;
-        for (i = 0; k_link_from[i]; i++)
-            if (strcasecmp(g_settings.online_from, k_link_from[i]) == 0)
-                g_link_from = i;
-    }
     build_link_rows();
 }
 
@@ -1491,13 +1402,6 @@ static int settings_save(void)
     snprintf(g_settings.post_soften, sizeof g_settings.post_soften, "%s",
              k_soften_values[g_soften_index]);
     snprintf(g_settings.online_via, sizeof g_settings.online_via, "%s", k_link_via[g_link_via ? 1 : 0]);
-    snprintf(g_settings.online_from, sizeof g_settings.online_from, "%s", k_link_from[g_link_from]);
-    {   /* the passphrase and token, in the player's config folder, when they changed */
-        char now[sizeof g_secrets_saved];
-        snprintf(now, sizeof now, "%s\n%s", g_passphrase, g_token);
-        if (strcmp(now, g_secrets_saved) && eg_secrets_save(g_passphrase, g_token))
-            snprintf(g_secrets_saved, sizeof g_secrets_saved, "%s", now);
-    }
     if (LINK_COOP(g_link_mode)) {
         /* Co-op and System Link are not both on: the co-op game is the
          * split screen, on every machine. */
@@ -1902,20 +1806,11 @@ static void link_tab_tick(void)
  * online server, the server and the session's code (anyone can). */
 static int link_can_share(void)
 {
-    if (LINK_FROM_LOBBY)
-        return 0;                                   /* the lobby tells them */
-    if (LINK_FROM_OWN)
-        return g_run_addr[0] && g_run_rid[0];       /* the server started on the account, once it runs */
     return LINK_VIA_SERVER ? g_settings.online_server[0] != 0 : LINK_HOSTS(g_link_mode);
 }
 
 static void link_share_address(char *out, size_t n)
 {
-    if (LINK_FROM_OWN) {
-        snprintf(out, n, "Server %s   Session code %s", g_run_addr,
-                 g_settings.syslink_code[0] ? g_settings.syslink_code : "(none yet)");
-        return;
-    }
     if (LINK_VIA_SERVER) {
         snprintf(out, n, "Server %s   Session code %s", g_settings.online_server,
                  g_settings.syslink_code[0] ? g_settings.syslink_code : "(none yet)");
@@ -2024,190 +1919,12 @@ static void rows_for_tab(void)
         g_sel = g_rows_on_tab ? g_rows_on_tab - 1 : 0;
 }
 
-/* ---- Edgegap and the lobby (launcher_edgegap.c) ---- */
-
-static void run_check_thread(void)
-{
-    if (eg_gone(g_token, g_run_rid) == 1)
-        lhost_publish(&g_run_gone, 1);
-}
-
-/* The passphrase and token; a server started on the account earlier, forgotten once Edgegap says it stopped. */
-static void eg_init(void)
-{
-    eg_secrets_load(g_passphrase, sizeof g_passphrase, g_token, sizeof g_token);
-    snprintf(g_secrets_saved, sizeof g_secrets_saved, "%s\n%s", g_passphrase, g_token);
-    if (eg_running_load(g_run_rid, sizeof g_run_rid, g_run_addr, sizeof g_run_addr, g_run_where, sizeof g_run_where) && g_token[0])
-        lhost_thread(run_check_thread);
-}
-
-/* The lobby's name for the game picked: timeslip-ts2, timeslip-fp, else title-<id>. */
-static void lobby_game(char *out, size_t n)
-{
-#ifdef LAUNCHER_GAMES
-    if (strcmp(launcher_games[g_game].key, "ts2") == 0 || strcmp(launcher_games[g_game].key, "fp") == 0) {
-        snprintf(out, n, "timeslip-%s", launcher_games[g_game].key);
-        return;
-    }
-#endif
-    snprintf(out, n, "title-%08x", (unsigned)g_title_id);
-}
-
-static void launch_now(const char *server, const char *code)
-{
-    /* the game reads these over its settings file (recomp_config.c) */
-    if (server && *server) {
-#ifdef _WIN32
-        _putenv_s("RECOMP_ONLINE_SERVER", server);
-        if (code && *code) { _putenv_s("RECOMP_SYSLINK_CODE", code); _putenv_s("RECOMP_LOCKSTEP_CODE", code); }
-#else
-        setenv("RECOMP_ONLINE_SERVER", server, 1);
-        if (code && *code) { setenv("RECOMP_SYSLINK_CODE", code, 1); setenv("RECOMP_LOCKSTEP_CODE", code, 1); }
-#endif
-    }
-    if (getenv("RECOMP_LAUNCHER_PLAY_TEST")) {          /* tests: what the game would start with, not the game */
-        printf("launcher: RECOMP_ONLINE_SERVER=%s\nlauncher: RECOMP_SYSLINK_CODE=%s\n", server ? server : "", code ? code : "");
-        fflush(stdout);
-        lhost_close();
-        return;
-    }
-    if (launch_game())
-        lhost_close();
-}
-
-/* Each frame: Play waiting for the lobby or Edgegap; the Your server row; the start-up check. */
-static void do_play(void);
-
-static void eg_tick(void)
-{
-    {   /* RECOMP_LAUNCHER_AUTOPLAY=<frames>: Play pressed after that many (tests, with RECOMP_LAUNCHER_PLAY_TEST) */
-        static int frames;
-        const char *a = getenv("RECOMP_LAUNCHER_AUTOPLAY");
-        if (a && *a && ++frames == atoi(a))
-            do_play();
-    }
-    if (lhost_read(&g_run_gone) == 1) {
-        lhost_publish(&g_run_gone, 0);
-        g_run_rid[0] = '\0';
-        eg_running_save(NULL, NULL, NULL);
-        build_link_rows();
-    }
-    if (g_stop_choice == 1 && lhost_read(&g_stop_done) == -1 && g_run_rid[0]) {
-        if (!eg_stop_async(g_token, g_run_rid, &g_stop_done))
-            g_stop_choice = 0;
-    }
-    if (lhost_read(&g_stop_done) == 1) {
-        g_stop_done = -1;
-        g_stop_choice = 0;
-        g_run_rid[0] = '\0';
-        eg_running_save(NULL, NULL, NULL);
-        build_link_rows();
-    } else if (lhost_read(&g_stop_done) == 2) {
-        g_stop_done = -1;
-        g_stop_choice = 0;
-    }
-    if (!g_play_waiting)
-        return;
-    if (lhost_read(&eg_job.state) == EG_FAILED) {
-        g_play_waiting = 0;
-        g_eg_failed = 1;
-    } else if (lhost_read(&eg_job.state) == EG_READY) {
-        const char *code = g_settings.syslink_code[0] ? g_settings.syslink_code : eg_job.code;
-
-        g_play_waiting = 0;
-        if (strlen(code) < 4) {
-            snprintf(eg_job.error, sizeof eg_job.error, "The lobby doesn't know the host's session code."
-                     " Type it under Session code.");
-            g_eg_failed = 1;
-            return;
-        }
-        if (eg_job.request_id[0]) {                       /* the player's own: remembered, with its Stop row */
-            snprintf(g_run_rid, sizeof g_run_rid, "%s", eg_job.request_id);
-            snprintf(g_run_addr, sizeof g_run_addr, "%s", eg_job.address);
-            snprintf(g_run_where, sizeof g_run_where, "%s", eg_job.location);
-            eg_running_save(g_run_rid, g_run_addr, g_run_where);
-        }
-        launch_now(eg_job.address, code);
-    }
-}
-
-/* Escape while waiting: stop waiting, and stop a server asked for on the account that was never used. */
-static void eg_cancel(void)
-{
-    lhost_publish(&eg_job.cancel, 1);
-    g_play_waiting = 0;
-    if (eg_job.request_id[0])
-        eg_stop_async(g_token, eg_job.request_id, &g_cancel_stop);
-}
-
-static int eg_overlay_shown(void) { return g_play_waiting || g_eg_failed; }
-
-/* While Play waits (or after it failed): a panel over the window saying what is happening. */
-static void eg_draw_overlay(void)
-{
-    ThemeRect all = { 0, 0, g_cw, g_ch }, box, line, bar;
-
-    if (!eg_overlay_shown())
-        return;
-    theme_fill(all, 0x000000, 0.62);
-    box.w = g_cw - 240 > 720 ? 720 : g_cw - 240; box.h = 230;
-    box.x = (g_cw - box.w) / 2; box.y = (g_ch - box.h) / 2;
-    theme_panel(box, 1.0);
-    line = box; line.x += 30; line.w -= 60; line.y += 26; line.h = 28;
-    theme_text(line, g_eg_failed ? "The online server isn't ready"
-                                 : LINK_HOSTS(g_link_mode) ? "Starting the online server" : "Finding the online server",
-               15, 700, THEME_TEXT, THEME_LEFT);
-    line.y += 44; line.h = 70;
-    if (g_eg_failed) {
-        theme_text_wrapped(line, eg_job.error[0] ? eg_job.error : "Something went wrong.", 12, THEME_TEXT);
-    } else {
-        ThemeRect t = line;
-        t.h = 24;
-        theme_text(t, eg_job.progress[0] ? eg_job.progress : "Getting it ready", 12, 600, THEME_TEXT, THEME_LEFT);
-        bar = line; bar.y += 34; bar.h = 12;
-        theme_bar(bar, 0.0, g_pulse * 2.0);
-        line.y += 58; line.h = 30;
-        theme_text_wrapped(line, "It can take a minute. Nobody opens a port.", 11, THEME_TEXT_DIM);
-    }
-    line = box; line.x += 30; line.w -= 60; line.y = box.y + box.h - 40; line.h = 22;
-    theme_text(line, g_eg_failed ? "Enter or Esc goes back" : "Esc cancels", 11, 400, THEME_TEXT_DIM, THEME_LEFT);
-}
-
 static void do_play(void)
 {
     settings_save();
     bindings_save();
-    if (LINK_FROM_LOBBY || LINK_FROM_OWN) {
-        char game[48];
-
-        if (LINK_FROM_LOBBY && LINK_HOSTS(g_link_mode) && strlen(g_settings.syslink_code) < 4) {
-            snprintf(eg_job.error, sizeof eg_job.error, "Type a session code first (four characters or more):"
-                     " the lobby hands it to your friends.");
-            g_eg_failed = 1;
-            return;
-        }
-        if (LINK_FROM_OWN && strlen(g_settings.syslink_code) < 4) {
-            snprintf(eg_job.error, sizeof eg_job.error, "Type a session code first (four characters or more).");
-            g_eg_failed = 1;
-            return;
-        }
-        lobby_game(game, sizeof game);
-        if (LINK_FROM_LOBBY)
-            eg_job_lobby(g_settings.lobby_url, g_passphrase, game, LINK_HOSTS(g_link_mode), g_settings.syslink_code);
-        else
-            eg_job_account(g_token, g_settings.edgegap_app[0] ? g_settings.edgegap_app : "recompose-online-server",
-                           g_settings.edgegap_version[0] ? g_settings.edgegap_version : "v1");
-        g_play_waiting = 1;
-        g_eg_failed = 0;
-        return;
-    }
-    if (LINK_VIA_SERVER && g_link_from == 1 && !strchr(g_settings.online_server, ':')) {
-        snprintf(eg_job.error, sizeof eg_job.error, "An Edgegap server's address has its port, like"
-                 " name.pr.edgegap.net:31504.");
-        g_eg_failed = 1;
-        return;
-    }
-    launch_now(NULL, NULL);
+    if (launch_game())
+        lhost_close();
 }
 
 /* The input list is longer than the screen, so moving off either end
@@ -2230,16 +1947,6 @@ static void setup_nav(int dx, int dy, int accept, int cancel);
 
 static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
 {
-    if (g_play_waiting) {                          /* only Esc means anything while the server gets ready */
-        if (cancel)
-            eg_cancel();
-        return;
-    }
-    if (g_eg_failed) {
-        if (accept || cancel)
-            g_eg_failed = 0;
-        return;
-    }
     if (g_release && g_rel != REL_READY) {
         setup_nav(dx, dy, accept, cancel);
         return;
@@ -2460,34 +2167,7 @@ static void draw_link(void)
     line.x = p.x + 16; line.w = p.w - 32;
 #endif
 
-    if (LINK_FROM_LOBBY || LINK_FROM_OWN) {
-        int code_ok = strlen(g_settings.syslink_code) >= 4, joiner = LINK_JOINS(g_link_mode);
-        const char *lobby_host = strstr(g_settings.lobby_url, "://") ? strstr(g_settings.lobby_url, "://") + 3 : g_settings.lobby_url;
-
-        LINK_HEADING(line, LINK_FROM_LOBBY ? "THROUGH YOUR LOBBY" : "THROUGH YOUR EDGEGAP");
-        line.y += 30;
-        if (LINK_FROM_LOBBY)
-            snprintf(text, sizeof text, "Server         %s%s", g_settings.lobby_url[0]
-                     ? (joiner ? "found through " : "started near you by ") : "type your lobby's address above",
-                     g_settings.lobby_url[0] ? lobby_host : "");
-        else if (g_run_rid[0])
-            snprintf(text, sizeof text, "Server         %s (running)", g_run_addr);
-        else
-            snprintf(text, sizeof text, "Server         started on your Edgegap account when you play");
-        theme_text(line, text, LINK_PT, 400, THEME_TEXT, THEME_LEFT);
-        line.y += 26;
-        snprintf(text, sizeof text, "Session code   %s", code_ok ? g_settings.syslink_code
-                 : (LINK_FROM_LOBBY && joiner) ? "empty: the lobby gives you the host's"
-                 : "at least four characters, the same for everyone");
-        theme_text(line, text, LINK_PT, 400, code_ok || (LINK_FROM_LOBBY && joiner) ? THEME_TEXT : THEME_TEXT_DIM, THEME_LEFT);
-        line.y += 30;
-        line.h = 70;
-        theme_text_wrapped(line, LINK_FROM_LOBBY
-            ? "Play asks your lobby for the server. Nobody opens a port or needs an Edgegap account."
-            : g_run_rid[0] ? LAUNCHER_COPY_KEY " or a click here copies the server and the code for your friends."
-            : "Play starts it near you in about a minute; then copy its address here for your friends.",
-            11, THEME_TEXT_DIM);
-    } else if (LINK_VIA_SERVER) {
+    if (LINK_VIA_SERVER) {
         int code_ok = strlen(g_settings.syslink_code) >= 4;
 
         LINK_HEADING(line, "THROUGH AN ONLINE SERVER");
@@ -2505,7 +2185,7 @@ static void draw_link(void)
         snprintf(text, sizeof text,
                  "%s  Give your friends both; nobody opens a port. %s"
                  " No server yet? SET UP A SERVER, above the rows, shows how to run"
-                 " one on Fly.io, or choose Server from: Edgegap Lobby or Your Edgegap.",
+                 " one on Fly.io.",
                  lhost_ticks() < g_copied_until ? "Copied."
                  : LAUNCHER_COPY_KEY " or a click here copies them.",
                  g_link_mode == LINK_COOP_HOST
@@ -3243,16 +2923,7 @@ static void draw_tab_body(void)
 #include "launcher_showcase.inc"
 #endif
 
-static void draw_layout(void);
-
 static void draw(void)
-{
-    eg_tick();
-    draw_layout();
-    eg_draw_overlay();
-}
-
-static void draw_layout(void)
 {
     ThemeRect r;
     int i;
@@ -3537,7 +3208,6 @@ void launcher_init(void)
     launcher_art_init(g_title_id);
     settings_load();
     bindings_load();
-    eg_init();
     build_rows();
 #ifdef LAUNCHER_GAMES
     g_game_ready = !g_release;
@@ -3550,9 +3220,6 @@ void launcher_init(void)
         if (t && *t && atoi(t) >= 0 && atoi(t) < TAB_COUNT) {
             g_tab = (Tab)atoi(t);
             g_tab_t = 1.0;
-#ifdef LAUNCHER_HERO
-            hx_open_panel(g_tab);               /* (the hero layout's tabs are panels over the picture) */
-#endif
         }
     }
     rows_for_tab();
@@ -3649,12 +3316,6 @@ void launcher_click(int mx, int my)
 {
     int i;
 
-    if (g_play_waiting)
-        return;
-    if (g_eg_failed) {
-        g_eg_failed = 0;
-        return;
-    }
     if (g_release && g_rel != REL_READY) {
         setup_click(mx, my);
         return;

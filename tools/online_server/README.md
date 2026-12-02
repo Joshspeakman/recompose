@@ -83,19 +83,18 @@ heard and no session is open for `EDGEGAP_IDLE_MINUTES` (10), and SIGTERM ends i
 exit status 0. On Fly.io the server binds `fly-global-services` by itself (Fly sets
 `FLY_APP_NAME`); on Edgegap and anywhere else it receives on every address.
 
-- **Register the version:** build this folder's `Dockerfile` for `linux/amd64`, push it to
-  `registry.edgegap.com/<project>/recompose-online-server:<a new tag>`, then
-  `python3 edgegap.py version --config edgegap.json --tag <that tag>` with
-  `EDGEGAP_API_TOKEN`, `EDGEGAP_REGISTRY_PROJECT`, `EDGEGAP_REGISTRY_USERNAME` and
-  `EDGEGAP_REGISTRY_TOKEN` set. (A game built on this toolkit may do it from CI: Timeslip's
-  *Edgegap server* workflow, on `server-v*` tags.)
-- **Start one:** `EDGEGAP_API_TOKEN=... python3 edgegap.py deploy --config edgegap.json
-  [--ip <a player's public IP> ...]` waits until it is ready and prints its address and
-  request id; `python3 edgegap.py stop <request id>` stops it.
-- **From the launcher** (Through an online server, *Server from*): *Edgegap* takes a
-  running server's address and port; *Edgegap Lobby* asks a lobby (edgegap-kit's) that
-  holds one Edgegap account for a group; *Your Edgegap* starts a server on the player's
-  own account when they host, and offers to stop it when the game ends.
+Register the image (built from this folder's `Dockerfile` for `linux/amd64`) as that app
+version and start copies from Edgegap's dashboard or its tools; the game-servers repository
+has the steps. Players type the copy's address and port as the server's address.
+
+## The session list
+
+A host's launcher may list its session (`'X' 'P'` in `server.py`: ANNOUNCE, LIST, REVEAL):
+public sessions show under Find a Game with their name, players and whether they have a
+password, by a number rather than their code. The code (still the key) is given out for a
+session with a password only to whoever sends its hash: 16 hex digits of SHA-256 of `room:`
+and the password. A listed session stays listed while it is on the server, and for three
+minutes after the announcement before it is. `test_session_list.py` checks it.
 
 ## Anywhere else
 

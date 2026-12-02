@@ -26,6 +26,26 @@ Online co-op ('X' 'R' ...  then 'X' 'L' 'S' ...): the server pairs a host and a 
 
 A session code is required in both (at least four characters): the server is open to
 anyone who knows its address, and the code is what keeps strangers out of a session.
+
+The session list ('X' 'P' 1 ...): a host's launcher may list its session (Play Together's
+Listing: Public), with a name and a password; any launcher may ask for the list, and for a
+listed session's code. The code stays the key: the list shows a number instead, and the code
+is given out for a session with a password only to whoever sends the password's hash (16 hex
+digits of SHA-256 of "room:" and the password: the server never sees the password). Each
+request carries the number the server sent that address, as a registration does.
+
+    'X' 'P' 1 ANNOUNCE  nonce (8), mode (1 System Link, 2 co-op), code length, code, name
+                        length, name, password hash length (0 or 16), the hash
+    'X' 'P' 1 LIST      nonce (8), mode (0 any)
+    'X' 'P' 1 REVEAL    nonce (8), the listed number (6), password hash length, the hash
+    'X' 'P' 1 CHALLENGE nonce (8)               ask again with this nonce
+    'X' 'P' 1 ROOMS     a line a session: number, name, players, places, password (0/1), mode
+    'X' 'P' 1 CODE      the session's code
+    'X' 'P' 1 LISTED    the listed number (the answer to ANNOUNCE)
+    'X' 'P' 1 ERROR     why, as text
+
+A listed session stays listed while the session is on the server, and for three minutes after
+the announcement before it is (the host's game starting).
 Standard library only.
 
 Where it receives: --bind (or BIND) when given; on Fly.io (FLY_APP_NAME set), the address
@@ -67,6 +87,14 @@ REPLACE_S = 5                       # a place quiet this long goes to whoever re
                                     # a live copy is heard at least every 2 s (it registers again)
 LS_REFUSE, LS_BYE = 3, 5            # co-op's own messages ('X' 'L' 'S' version type) the server notes
 
+# The session list: its own envelope.
+P_VERSION = 1
+P_ANNOUNCE, P_LIST, P_REVEAL, P_CHALLENGE, P_ROOMS, P_CODE, P_LISTED, P_ERROR = range(1, 9)
+LIST_PENDING_S = 180                # listed before its session is on the server, at most
+LIST_BYTES = 1100                   # a list fits one datagram anywhere
+LIST_ALPHABET = 'BCDFGHJKMPQRTVWXY2346789'
+BAD_REVEALS_PER_MIN = 20
+
 
 def log(msg):
     print(time.strftime('%Y-%m-%d %H:%M:%S'), msg, flush=True)
@@ -92,6 +120,10 @@ class Server:
         self.pairs = {}
         self.pair_of = {}
         self.nonces = {}                      # addr -> nonce sent it
+        # the session list: code -> {'id', 'name', 'pw', 'mode', 't'}; id -> code; addr -> [times of wrong passwords]
+        self.listings = {}
+        self.listing_of = {}
+        self.bad = {}
         self.stats = {'in': 0, 'out': 0, 'biggest': 0, 'over1200': 0, 'since': time.time()}
         self.report_every = 300
 
@@ -295,6 +327,94 @@ class Server:
             if not pair['host'] and not pair['join']:
                 del self.pairs[code]
 
+    # ---- the session list
+    def p_send(self, addr, kind, body=b''):
+        self.send(bytes((0x58, 0x50, P_VERSION, kind)) + body, addr)
+
+    def proved(self, addr, nonce):
+        """The address sent back the number it was sent (else it is sent one, and False)."""
+        if self.nonces.get(addr) == nonce:
+            return True
+        if addr not in self.nonces and len(self.nonces) >= MAX_ENDPOINTS:
+            return False
+        self.nonces[addr] = os.urandom(8)
+        self.p_send(addr, P_CHALLENGE, self.nonces[addr])
+        return False
+
+    def players(self, code, mode):
+        if mode == 1:
+            return len(self.links.get(code, {})), MAX_CONSOLES
+        pair = self.pairs.get(code) or {}
+        return sum(1 for k in ('host', 'join') if pair.get(k)), 2
+
+    def on_server(self, code):
+        return bool(self.links.get(code)) or bool((self.pairs.get(code) or {}).get('host'))
+
+    def p_receive(self, b, addr, now):
+        if b[2] != P_VERSION:
+            self.p_send(addr, P_ERROR, b'the server speaks another version of the session list')
+            return
+        kind, body = b[3], bytes(b[4:])
+        if len(body) < 8 or kind not in (P_ANNOUNCE, P_LIST, P_REVEAL):
+            return
+        if not self.proved(addr, body[:8]):
+            return
+        body = body[8:]
+        try:
+            if kind == P_ANNOUNCE:
+                mode, cl = body[0], body[1]
+                code = body[2:2 + cl].decode('utf-8').lower(); i = 2 + cl
+                nl = body[i]; name = body[i + 1:i + 1 + nl].decode('utf-8', 'replace'); i += 1 + nl
+                pl = body[i]; pw = body[i + 1:i + 1 + pl].decode('ascii') if pl == 16 else ''
+                if mode not in (1, 2) or len(code) < MIN_CODE or cl > 63:
+                    self.p_send(addr, P_ERROR, b'a session code of at least four characters is needed'); return
+                if pw and any(c not in '0123456789abcdef' for c in pw):
+                    pw = ''
+                old = self.listings.get(code)
+                if old is None and len(self.listings) >= MAX_SESSIONS:
+                    self.p_send(addr, P_ERROR, b'the server is full'); return
+                lid = old['id'] if old else None
+                while lid is None or (lid in self.listing_of and self.listing_of[lid] != code):
+                    lid = ''.join(LIST_ALPHABET[x % len(LIST_ALPHABET)] for x in os.urandom(6))
+                name = ''.join(c for c in name if c.isprintable() and c != '\t')[:32].strip() or 'Timeslip game'
+                self.listings[code] = {'id': lid, 'name': name, 'pw': pw, 'mode': mode, 't': now}
+                self.listing_of[lid] = code
+                log('listed %s as %s%s' % (self.code_text(code), lid, ', with a password' if pw else ''))
+                self.p_send(addr, P_LISTED, lid.encode())
+            elif kind == P_LIST:
+                want = body[0] if body else 0
+                out = b''
+                for code, l in sorted(self.listings.items(), key=lambda kv: kv[1]['name']):
+                    if want and l['mode'] != want:
+                        continue
+                    if not self.on_server(code) and now - l['t'] > LIST_PENDING_S:
+                        continue
+                    n, places = self.players(code, l['mode'])
+                    if n >= places:
+                        continue
+                    line = ('%s\t%s\t%d\t%d\t%d\t%d\n' % (l['id'], l['name'], n, places, 1 if l['pw'] else 0, l['mode'])).encode()
+                    if len(out) + len(line) > LIST_BYTES:
+                        break
+                    out += line
+                self.p_send(addr, P_ROOMS, out)
+            elif kind == P_REVEAL:
+                lid = body[:6].decode('ascii', 'replace').upper(); pl = body[6] if len(body) > 6 else 0
+                pw = body[7:7 + pl].decode('ascii', 'replace') if pl == 16 else ''
+                times = [t for t in self.bad.get(addr[0], []) if now - t < 60]
+                self.bad[addr[0]] = times
+                if len(times) >= BAD_REVEALS_PER_MIN:
+                    self.p_send(addr, P_ERROR, b'too many wrong passwords, wait a minute'); return
+                code = self.listing_of.get(lid)
+                l = self.listings.get(code) if code else None
+                if l is None:
+                    self.p_send(addr, P_ERROR, b'that session is no longer listed'); return
+                if l['pw'] and pw != l['pw']:
+                    times.append(now)
+                    self.p_send(addr, P_ERROR, b'wrong password'); return
+                self.p_send(addr, P_CODE, code.encode())
+        except (IndexError, UnicodeDecodeError):
+            return
+
     # ---- the rest
     @staticmethod
     def code_text(code):
@@ -315,6 +435,8 @@ class Server:
             self.sl_receive(b, addr, now)
         elif b[1] == 0x52:                       # 'X' 'R': co-op's registration
             self.r_receive(b, addr, now)
+        elif b[1] == 0x50:                       # 'X' 'P': the session list
+            self.p_receive(b, addr, now)
 
     def housekeeping(self):
         now = time.monotonic()
@@ -325,6 +447,10 @@ class Server:
         for addr, (code, key, seen) in list(self.pair_of.items()):
             if now - seen > SILENT_S:
                 self.pair_leave(addr)
+        for code, l in list(self.listings.items()):   # a listed session gone from the server: unlisted
+            if not self.on_server(code) and now - l['t'] > LIST_PENDING_S:
+                del self.listings[code]
+                self.listing_of.pop(l['id'], None)
         live = set(self.pair_of)
         for addr in list(self.nonces):
             if addr not in live and len(self.nonces) > MAX_ENDPOINTS // 2:
