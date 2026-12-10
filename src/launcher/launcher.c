@@ -120,7 +120,7 @@ typedef struct Row {
     int         action;                 /* ROW_ACTION: which one (ACT_*) */
 } Row;
 
-enum { ACT_NONE, ACT_FIND_GAME, ACT_PASSWORD };
+enum { ACT_NONE, ACT_FIND_GAME, ACT_PASSWORD, ACT_START_GAME };
 
 static const char *const k_frame_caps_console[] = { "adaptive", "60", "30", "0", NULL };
 /* A title whose logic keeps time (recomp_title_keeps_time) runs at the
@@ -376,6 +376,18 @@ static const char *link_mode_label(int i)
     }
 }
 
+/* The last row whenever System Link is on: PLAY is always a game alone, and
+ * this starts the one played together, as the rows above set it. */
+static Row *add_start_row(Row *r)
+{
+    if (g_link_mode == LINK_OFF)
+        return r;                          /* nothing to start together */
+    r->label  = "Start Game";
+    r->help   = "Starts the game in this Play Together session: hosting it or joining it, as set above.";
+    r->kind   = ROW_ACTION; r->action = ACT_START_GAME; r->empty = "press to start";
+    return r + 1;
+}
+
 static void build_link_rows(void)
 {
     Row *r = g_link_rows;
@@ -435,6 +447,7 @@ static void build_link_rows(void)
                 r++;
             }
         }
+        r = add_start_row(r);
         g_link_count = (int)(r - g_link_rows);
         return;
     }
@@ -473,6 +486,7 @@ static void build_link_rows(void)
         r->kind  = ROW_BOOL; r->ival = &g_settings.syslink_upnp;
         r++;
     }
+    r = add_start_row(r);
     g_link_count = (int)(r - g_link_rows);
 }
 
@@ -1976,21 +1990,73 @@ static void rows_for_tab(void)
         g_sel = g_rows_on_tab ? g_rows_on_tab - 1 : 0;
 }
 
-static void do_play_now(void)
+/* Set (or, value NULL, remove) a variable for the game this starts: it is
+ * started with this process's environment, and the runtime reads a
+ * variable before the settings file (recomp_config_lookup). */
+static void game_env(const char *name, const char *value)
+{
+#ifdef _WIN32
+    SetEnvironmentVariableA(name, value);
+#else
+    if (value)
+        setenv(name, value, 1);
+    else
+        unsetenv(name);
+#endif
+}
+
+/* Start the game: alone, whatever Play Together is set to (System Link and
+ * co-op off for this start; the settings file keeps the rows as they are),
+ * or together, as the rows set it. */
+static void do_play_now(int together)
 {
     settings_save();
     bindings_save();
+    if (!together) {
+        game_env("RECOMP_SYSLINK", "off");
+        game_env("RECOMP_LOCKSTEP_NET", "off");
+    }
     if (launch_game())
         lhost_close();
 }
 
-/* Play: a host listed on the server's session list is listed first, and
- * plays when the server has answered (play_announces, below). */
+/* PLAY: always a game alone. Play Together's own Start Game row starts the
+ * game played together (start_together, below). */
 static void do_play(void)
 {
-    if (dlg_open() || play_announces())
+    if (dlg_open())
         return;
-    do_play_now();
+    do_play_now(0);
+}
+
+/* Start Game, pressed: what the session needs first -- through a server its
+ * address and a code of four or more, directly a joiner's host address; the
+ * row that is missing takes the selection and nothing starts -- then a
+ * public host is listed (play_announces), then the game starts together. */
+static void start_together(void)
+{
+    char *missing = NULL;
+    int i;
+
+    if (dlg_open() || g_link_mode == LINK_OFF)
+        return;
+    if (LINK_VIA_SERVER) {
+        if (!g_settings.online_server[0])
+            missing = g_settings.online_server;
+        else if (strlen(g_settings.syslink_code) < 4)
+            missing = g_settings.syslink_code;
+    } else if (LINK_JOINS(g_link_mode) && !g_settings.syslink_host[0]) {
+        missing = g_settings.syslink_host;
+    }
+    if (missing) {
+        for (i = 0; i < g_link_count; i++)
+            if (g_link_rows[i].text == missing)
+                g_sel = i;
+        return;
+    }
+    if (play_announces())
+        return;
+    do_play_now(1);
 }
 
 #ifdef LAUNCHER_SHOWCASE
@@ -3133,7 +3199,7 @@ static void dlg_tick(void)
     } else {
         if (g_job_ok) {
             dlg_close();
-            do_play_now();
+            do_play_now(1);
         } else {
             snprintf(g_dlg_note, sizeof g_dlg_note, "%s\n\nFriends can still join with the session code.",
                      g_job_err[0] ? g_job_err : "The server didn't answer.");
@@ -3143,9 +3209,13 @@ static void dlg_tick(void)
     }
 }
 
-/* Find a Game or Password, pressed. */
+/* Find a Game, Password or Start Game, pressed. */
 static void link_action(int action)
 {
+    if (action == ACT_START_GAME) {
+        start_together();
+        return;
+    }
     if (action == ACT_PASSWORD) {
         memset(g_dlg_text, 0, sizeof g_dlg_text);
         g_dlg_btn = 0;
@@ -3373,7 +3443,7 @@ static void dlg_press(int btn)
         dlg_close();
     } else if (!strcmp(what, "Play")) {
         dlg_close();
-        do_play_now();
+        do_play_now(1);
     } else if (!strcmp(what, "Join")) {
         if (g_dlg == DLG_LIST && g_rooms[g_dlg_pick].locked) {
             memset(g_dlg_text, 0, sizeof g_dlg_text);
@@ -4032,6 +4102,20 @@ void launcher_tick(void)
         release_tick();
     upd_tick();
     dlg_tick();
+    {
+        /* RECOMP_LAUNCHER_PLAY=1 presses PLAY (alone) and =together Play
+         * Together's Start Game, about a second after the window opens:
+         * for a script checking either start without driving the window. */
+        static int ticks;
+        const char *play = getenv("RECOMP_LAUNCHER_PLAY");
+
+        if (play && *play && ++ticks == 60) {
+            if (!strcmp(play, "together"))
+                start_together();
+            else
+                do_play();
+        }
+    }
     g_pad_seen = pad_poll(&dx, &dy, &a, &b, &t);
 #ifdef LAUNCHER_HERO
     hx_tick();
