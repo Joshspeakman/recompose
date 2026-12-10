@@ -46,6 +46,7 @@
 #include "recomp_config.h"
 #include "recomp_pad.h"
 #include "net_upnp.h"
+#include "net_session.h"
 #include "platform/host_main.h"
 
 #ifndef LAUNCHER_GAME_EXE
@@ -101,7 +102,9 @@ static void game_pick(int i);             /* below: everything becomes that game
 
 /* ------------------------------------------------------------- settings */
 
-typedef enum { ROW_INT, ROW_BOOL, ROW_CHOICE, ROW_TEXT } RowKind;
+/* ROW_ACTION: pressed (Enter, A or a click), not stepped or typed into:
+ * Find a Game, Password. */
+typedef enum { ROW_INT, ROW_BOOL, ROW_CHOICE, ROW_TEXT, ROW_ACTION } RowKind;
 
 typedef struct Row {
     const char *label;
@@ -112,9 +115,12 @@ typedef struct Row {
     int        *ival;                   /* ROW_INT / ROW_BOOL / ROW_CHOICE index */
     char       *text;                   /* ROW_TEXT: typed into, Ctrl+V pastes */
     size_t      text_len;
-    const char *empty;                  /* ROW_TEXT: shown while there is no text */
+    const char *empty;                  /* ROW_TEXT, ROW_ACTION: shown while there is no value */
     int         digits;                 /* ROW_TEXT: only 0-9 may be typed */
+    int         action;                 /* ROW_ACTION: which one (ACT_*) */
 } Row;
+
+enum { ACT_NONE, ACT_FIND_GAME, ACT_PASSWORD };
 
 static const char *const k_frame_caps_console[] = { "adaptive", "60", "30", "0", NULL };
 /* A title whose logic keeps time (recomp_title_keeps_time) runs at the
@@ -182,7 +188,25 @@ static const char *const k_link_modes[] = { "off", "host", "join", NULL };
 
 static int           g_link_mode;
 static char          g_port_text[8];
-static Row           g_link_rows[8];
+static Row           g_link_rows[10];
+/* A host's listing on the server's session list (online_listing; net_session.h):
+ * Private (the code is the key) or Public (Find a Game shows it, by the name
+ * and password below). */
+static const char *const k_listing[] = { "Private", "Public", NULL };
+static int           g_link_listing;
+#ifndef LAUNCHER_SESSION_NAME
+#define LAUNCHER_SESSION_NAME "Timeslip game"   /* the server's name for an unnamed one */
+#endif
+/* The session list's dialogs, over everything (below, "Find a Game"). */
+static int  dlg_open(void);
+static void dlg_nav(int dx, int dy, int accept, int cancel);
+static void dlg_char(unsigned ch);
+static void dlg_click(int mx, int my);
+static void dlg_hover(int mx, int my);
+static void dlg_tick(void);
+static void dlg_draw(void);
+static void link_action(int action);
+static int  play_announces(void);
 /* Directly, or through an online server (online_via, online_server): the
  * row that chooses, and whether the rows are a server's. */
 static const char *const k_link_via[] = { "direct", "server", NULL };
@@ -380,12 +404,37 @@ static void build_link_rows(void)
         r->kind  = ROW_TEXT; r->text = g_settings.online_server;
         r->text_len = sizeof g_settings.online_server; r->empty = "type the server's address";
         r++;
+        if (LINK_JOINS(g_link_mode)) {
+            r->label  = "Find a Game";
+            r->help   = "Public sessions on this server: pick one, and its session code is filled in.";
+            r->kind   = ROW_ACTION; r->action = ACT_FIND_GAME; r->empty = "press to look";
+            r++;
+        }
         r->label = "Session code";
         r->help  = "Everyone in the game types the same code: it is how the server puts"
                    " you together, and keeps others out. At least four characters.";
         r->kind  = ROW_TEXT; r->text = g_settings.syslink_code;
         r->text_len = sizeof g_settings.syslink_code; r->empty = "type a code";
         r++;
+        if (LINK_HOSTS(g_link_mode)) {
+            r->label = "Listing";
+            r->help  = "Private: only friends you give the session code to can join. Public: listed"
+                       " under Find a Game for everyone on this server.";
+            r->kind  = ROW_CHOICE; r->choices = k_listing; r->ival = &g_link_listing;
+            r++;
+            if (g_link_listing == 1) {          /* (private: the code is the key) */
+                r->label = "Session name";
+                r->help  = "What Find a Game shows. Empty: " LAUNCHER_SESSION_NAME ".";
+                r->kind  = ROW_TEXT; r->text = g_settings.online_name;
+                r->text_len = NET_SESSION_NAME_MAX + 1; r->empty = LAUNCHER_SESSION_NAME;
+                r++;
+                r->label  = "Password";
+                r->help   = "Friends type it to join through Find a Game; only its hash is kept, here"
+                            " and at the server. Empty: none.";
+                r->kind   = ROW_ACTION; r->action = ACT_PASSWORD; r->empty = "none";
+                r++;
+            }
+        }
         g_link_count = (int)(r - g_link_rows);
         return;
     }
@@ -511,6 +560,10 @@ static void row_value(const Row *r, char *out, size_t n)
         else
             snprintf(out, n, "%s", r->choices[*r->ival]);
         break;
+    case ROW_ACTION:
+        snprintf(out, n, "%s", r->action == ACT_PASSWORD && g_settings.online_pass_hash[0]
+                               ? "Password set" : "");
+        break;
     default:
         snprintf(out, n, "%s", r->text ? r->text : "");
         break;
@@ -545,7 +598,8 @@ static int row_can(const Row *r, int delta)
     case ROW_INT:
         return delta < 0 ? *r->ival > r->lo : *r->ival < r->hi;
     case ROW_TEXT:
-        return 0;                       /* typed, not stepped: no arrows */
+    case ROW_ACTION:
+        return 0;                       /* typed or pressed, not stepped: no arrows */
     default:
         return 1;
     }
@@ -1321,6 +1375,7 @@ static void settings_load(void)
     }
 #endif
     g_link_via = strcasecmp(g_settings.online_via, "server") == 0 ? 1 : 0;
+    g_link_listing = strcasecmp(g_settings.online_listing, "public") == 0 ? 1 : 0;
     build_link_rows();
 }
 
@@ -1402,6 +1457,8 @@ static int settings_save(void)
     snprintf(g_settings.post_soften, sizeof g_settings.post_soften, "%s",
              k_soften_values[g_soften_index]);
     snprintf(g_settings.online_via, sizeof g_settings.online_via, "%s", k_link_via[g_link_via ? 1 : 0]);
+    snprintf(g_settings.online_listing, sizeof g_settings.online_listing, "%s",
+             g_link_listing ? "public" : "private");
     if (LINK_COOP(g_link_mode)) {
         /* Co-op and System Link are not both on: the co-op game is the
          * split screen, on every machine. */
@@ -1919,12 +1976,35 @@ static void rows_for_tab(void)
         g_sel = g_rows_on_tab ? g_rows_on_tab - 1 : 0;
 }
 
-static void do_play(void)
+static void do_play_now(void)
 {
     settings_save();
     bindings_save();
     if (launch_game())
         lhost_close();
+}
+
+/* Play: a host listed on the server's session list is listed first, and
+ * plays when the server has answered (play_announces, below). */
+static void do_play(void)
+{
+    if (dlg_open() || play_announces())
+        return;
+    do_play_now();
+}
+
+#ifdef LAUNCHER_SHOWCASE
+static int sc_link_open(void);            /* launcher_showcase.inc: the Online panel is open */
+#endif
+
+/* Whether the System Link rows are the ones being shown and driven. */
+static int link_rows_shown(void)
+{
+#ifdef LAUNCHER_SHOWCASE
+    return sc_link_open();
+#else
+    return g_tab == TAB_LINK;
+#endif
 }
 
 /* The input list is longer than the screen, so moving off either end
@@ -1947,6 +2027,17 @@ static void setup_nav(int dx, int dy, int accept, int cancel);
 
 static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
 {
+    if (dlg_open()) {
+        dlg_nav(dx, dy, accept, cancel);
+        return;
+    }
+    /* A row that is pressed (Find a Game, Password) takes the press that
+     * would otherwise play or close the panel. */
+    if (accept && link_rows_shown() && g_sel < g_link_count &&
+        g_link_rows[g_sel].kind == ROW_ACTION) {
+        link_action(g_link_rows[g_sel].action);
+        return;
+    }
     if (g_release && g_rel != REL_READY) {
         setup_nav(dx, dy, accept, cancel);
         return;
@@ -2105,6 +2196,9 @@ static int draw_rows(const Row *rows, int count, int wrap_help)
                 snprintf(value, sizeof value, "%s", row->empty);
                 dim_value = 1;
             }
+        } else if (row->kind == ROW_ACTION && !value[0] && row->empty) {
+            snprintf(value, sizeof value, "%s", row->empty);
+            dim_value = 1;
         }
         vr = rr; vr.x += 300; vr.w = rr.w - 360;
         theme_text(vr, value, 13, 400,
@@ -2923,6 +3017,463 @@ static void draw_tab_body(void)
 #include "launcher_showcase.inc"
 #endif
 
+/* ------------------------------------------ the session list ("Find a Game")
+ *
+ * Through an online server, a host's Listing: Public lists its session on the
+ * server when it plays (with a name and a password's hash), and a joiner's
+ * Find a Game shows the server's public sessions and fills in the code of the
+ * one picked, asking the password first when it has one (net_session.h). The
+ * same rows and words as the Mac launcher's (timeslip mac/ts2_launcher.m).
+ * The server is asked on a thread of its own; its answer is taken up by
+ * dlg_tick, and a dialog over the window shows what there is to choose. */
+
+typedef enum { DLG_NONE, DLG_BUSY, DLG_LIST, DLG_PASS_SET, DLG_PASS_JOIN, DLG_UNLISTED } DlgKind;
+enum { JOB_LIST = 1, JOB_REVEAL, JOB_ANNOUNCE };
+#define DLG_ROOMS   12                  /* a list fits one datagram: never more than this */
+#define DLG_SHOWN   6                   /* rooms shown at once */
+#define DLG_ELL     "\xe2\x80\xa6"       /* an ellipsis */
+
+static DlgKind        g_dlg;
+static int            g_dlg_btn;        /* the focused button */
+static int            g_dlg_hot = -1;   /* the button under the pointer */
+static int            g_dlg_pick;       /* the room chosen */
+static int            g_dlg_top;        /* the first room shown */
+static char           g_dlg_text[64];   /* a password being typed (never kept) */
+static char           g_dlg_note[320];  /* what went wrong, over the list */
+static char           g_dlg_busy[200];
+static char           g_dlg_addr[128];  /* the server asked */
+static NetSessionRoom g_rooms[DLG_ROOMS];
+static int            g_room_count, g_rooms_ok;
+
+/* The job on its thread: what it was given, what came back. */
+static volatile long  g_job_state;      /* 0 none, 1 asking, 2 answered */
+static int            g_job_kind, g_job_mode, g_job_ok;
+static char           g_job_addr[128], g_job_code[80], g_job_name[136], g_job_hash[24], g_job_id[8];
+static char           g_job_err[320], g_job_answer[80];
+static NetSessionRoom g_job_rooms[DLG_ROOMS];
+static int            g_job_count;
+
+static int dlg_open(void) { return g_dlg != DLG_NONE; }
+
+static void job_thread(void)
+{
+    if (g_job_kind == JOB_LIST)
+        g_job_ok = net_session_list(g_job_addr, g_job_mode, g_job_rooms, DLG_ROOMS, &g_job_count,
+                                    g_job_err, sizeof g_job_err);
+    else if (g_job_kind == JOB_REVEAL)
+        g_job_ok = net_session_reveal(g_job_addr, g_job_id, g_job_hash, g_job_answer, sizeof g_job_answer,
+                                      g_job_err, sizeof g_job_err);
+    else
+        g_job_ok = net_session_announce(g_job_addr, g_job_mode, g_job_code, g_job_name, g_job_hash,
+                                        g_job_err, sizeof g_job_err);
+    lhost_publish(&g_job_state, 2);
+}
+
+/* Ask the server on a thread; the dialog says so until dlg_tick has the answer. */
+static void job_start(int kind, const char *busy)
+{
+    if (lhost_read(&g_job_state) == 1)
+        return;                          /* one at a time */
+    g_job_kind = kind;
+    g_job_mode = LINK_COOP(g_link_mode) ? NET_SESSION_COOP : NET_SESSION_SYSLINK;
+    snprintf(g_job_addr, sizeof g_job_addr, "%s", g_dlg_addr);
+    g_job_err[0] = g_job_answer[0] = 0;
+    snprintf(g_dlg_busy, sizeof g_dlg_busy, "%s", busy);
+    g_dlg = DLG_BUSY;
+    lhost_publish(&g_job_state, 1);
+    if (!lhost_thread(job_thread)) {
+        g_job_ok = 0;
+        snprintf(g_job_err, sizeof g_job_err, "Can't reach the server.");
+        lhost_publish(&g_job_state, 2);
+    }
+}
+
+static void dlg_close(void)
+{
+    g_dlg = DLG_NONE;
+    g_dlg_hot = -1;
+    memset(g_dlg_text, 0, sizeof g_dlg_text);
+}
+
+static void find_look(void)
+{
+    char busy[200];
+
+    snprintf(busy, sizeof busy, "Asking %s for its public sessions" DLG_ELL, g_dlg_addr);
+    job_start(JOB_LIST, busy);
+}
+
+/* The answer, on the UI thread. */
+static void dlg_tick(void)
+{
+    if (lhost_read(&g_job_state) != 2)
+        return;
+    lhost_publish(&g_job_state, 0);
+    if (g_dlg == DLG_NONE)
+        return;                          /* cancelled while it asked */
+    if (g_job_kind == JOB_LIST) {
+        g_rooms_ok = g_job_ok;
+        g_room_count = g_job_ok ? g_job_count : 0;
+        memcpy(g_rooms, g_job_rooms, sizeof g_rooms);
+        if (!g_job_ok)
+            snprintf(g_dlg_note, sizeof g_dlg_note, "%s", g_job_err[0] ? g_job_err : "The server didn't answer.");
+        g_dlg_pick = g_dlg_top = 0;
+        g_dlg_btn = 0;
+        g_dlg = DLG_LIST;
+    } else if (g_job_kind == JOB_REVEAL) {
+        if (g_job_ok) {
+            snprintf(g_settings.syslink_code, sizeof g_settings.syslink_code, "%s", g_job_answer);
+            settings_save();
+            link_rows_changed();
+            dlg_close();
+        } else {                         /* the server's words, then the list again */
+            snprintf(g_dlg_note, sizeof g_dlg_note, "%s", g_job_err[0] ? g_job_err : "The server didn't answer.");
+            find_look();
+        }
+    } else {
+        if (g_job_ok) {
+            dlg_close();
+            do_play_now();
+        } else {
+            snprintf(g_dlg_note, sizeof g_dlg_note, "%s\n\nFriends can still join with the session code.",
+                     g_job_err[0] ? g_job_err : "The server didn't answer.");
+            g_dlg_btn = 0;
+            g_dlg = DLG_UNLISTED;
+        }
+    }
+}
+
+/* Find a Game or Password, pressed. */
+static void link_action(int action)
+{
+    if (action == ACT_PASSWORD) {
+        memset(g_dlg_text, 0, sizeof g_dlg_text);
+        g_dlg_btn = 0;
+        g_dlg = DLG_PASS_SET;
+        return;
+    }
+    if (action != ACT_FIND_GAME)
+        return;
+    if (!g_settings.online_server[0]) {  /* the server first: its row */
+        int i;
+
+        for (i = 0; i < g_link_count; i++)
+            if (g_link_rows[i].text == g_settings.online_server)
+                g_sel = i;
+        return;
+    }
+    snprintf(g_dlg_addr, sizeof g_dlg_addr, "%s", g_settings.online_server);
+    g_dlg_note[0] = 0;
+    find_look();
+}
+
+/* Play as a public host through a server: listed first (1: asking now). */
+static int play_announces(void)
+{
+    char busy[200];
+
+    if (!LINK_VIA_SERVER || !LINK_HOSTS(g_link_mode) || g_link_listing != 1 ||
+        !g_settings.online_server[0] || strlen(g_settings.syslink_code) < 4)
+        return 0;
+    settings_save();
+    snprintf(g_dlg_addr, sizeof g_dlg_addr, "%s", g_settings.online_server);
+    snprintf(g_job_code, sizeof g_job_code, "%s", g_settings.syslink_code);
+    snprintf(g_job_name, sizeof g_job_name, "%s",
+             g_settings.online_name[0] ? g_settings.online_name : LAUNCHER_SESSION_NAME);
+    snprintf(g_job_hash, sizeof g_job_hash, "%s", g_settings.online_pass_hash);
+    snprintf(busy, sizeof busy, "Listing your session on %s" DLG_ELL, g_dlg_addr);
+    job_start(JOB_ANNOUNCE, busy);
+    return 1;
+}
+
+/* ---- what each dialog shows ---- */
+
+static const char *dlg_title(void)
+{
+    switch (g_dlg) {
+    case DLG_PASS_SET:
+    case DLG_PASS_JOIN: return "Password";
+    case DLG_UNLISTED:  return "Your session isn't listed";
+    case DLG_BUSY:      return g_job_kind == JOB_ANNOUNCE ? "Listing your session" : "Find a Game";
+    default:            return "Find a Game";
+    }
+}
+
+/* Its buttons, left to right; how many. */
+static int dlg_buttons(const char **b)
+{
+    switch (g_dlg) {
+    case DLG_LIST:
+        if (g_room_count) {
+            b[0] = "Join"; b[1] = "Look Again"; b[2] = "Cancel";
+            return 3;
+        }
+        b[0] = "Look Again"; b[1] = "Cancel";
+        return 2;
+    case DLG_PASS_SET:  b[0] = "OK";   b[1] = "Cancel"; return 2;
+    case DLG_PASS_JOIN: b[0] = "Join"; b[1] = "Cancel"; return 2;
+    case DLG_UNLISTED:  b[0] = "Play"; b[1] = "Cancel"; return 2;
+    default:            b[0] = "Cancel";                return 1;
+    }
+}
+
+static void dlg_info(char *out, size_t n)
+{
+    const char *kind = LINK_COOP(g_link_mode) ? "co-op sessions" : "System Link sessions";
+
+    switch (g_dlg) {
+    case DLG_LIST:
+        if (!g_rooms_ok)
+            snprintf(out, n, "%s", g_dlg_note);
+        else if (!g_room_count)
+            snprintf(out, n, "%s%sNo public %s on %s right now. A host sets Listing to Public; or type the"
+                     " code a friend gave you.", g_dlg_note, g_dlg_note[0] ? "\n\n" : "", kind, g_dlg_addr);
+        else
+            snprintf(out, n, "%s%sPublic sessions on %s:", g_dlg_note, g_dlg_note[0] ? "\n\n" : "", g_dlg_addr);
+        break;
+    case DLG_PASS_SET:
+        snprintf(out, n, "Friends type this to join your session through Find a Game. Leave it empty for"
+                 " none. Only a scrambled form of it is kept, here and at the server.");
+        break;
+    case DLG_PASS_JOIN:
+        snprintf(out, n, "%s has a password. The host can tell you it.", g_rooms[g_dlg_pick].name);
+        break;
+    case DLG_UNLISTED:
+        snprintf(out, n, "%s", g_dlg_note);
+        break;
+    default:
+        snprintf(out, n, "%s", g_dlg_busy);
+        break;
+    }
+}
+
+static int dlg_has_field(void) { return g_dlg == DLG_PASS_SET || g_dlg == DLG_PASS_JOIN; }
+static int dlg_rows(void)
+{
+    int n = g_dlg == DLG_LIST ? g_room_count : 0;
+    return n > DLG_SHOWN ? DLG_SHOWN : n;
+}
+
+/* Where everything goes: the box, the text, the rooms, the field, the buttons. */
+typedef struct { ThemeRect box, title, info, rows, field, btn[3]; int nbtn; } DlgLayout;
+
+static DlgLayout dlg_layout(void)
+{
+    DlgLayout L;
+    const char *b[3];
+    int w = g_cw - 160 < 640 ? g_cw - 160 : 640, h, i, bw = 150, x, info_h;
+
+    memset(&L, 0, sizeof L);
+    L.nbtn = dlg_buttons(b);
+    info_h = g_dlg == DLG_UNLISTED || (g_dlg == DLG_LIST && g_dlg_note[0]) ? 96 : 56;
+    h = 24 + 30 + 10 + info_h + 12 + dlg_rows() * 36 + (dlg_has_field() ? 50 : 0) + 20 + 44 + 24;
+    L.box.w = w; L.box.h = h;
+    L.box.x = (g_cw - w) / 2; L.box.y = (g_ch - h) / 2;
+    L.title = L.box; L.title.x += 28; L.title.w -= 56; L.title.y += 24; L.title.h = 30;
+    L.info = L.title; L.info.y += 40; L.info.h = info_h;
+    L.rows = L.info; L.rows.y += info_h + 12; L.rows.h = dlg_rows() * 36;
+    L.field = L.rows; L.field.y += L.rows.h; L.field.h = dlg_has_field() ? 38 : 0;
+    x = L.box.x + L.box.w - 28;
+    for (i = L.nbtn - 1; i >= 0; i--) {
+        x -= bw;
+        L.btn[i].x = x; L.btn[i].w = bw;
+        L.btn[i].y = L.box.y + L.box.h - 24 - 44; L.btn[i].h = 44;
+        x -= 16;
+    }
+    return L;
+}
+
+static void dlg_room_line(const NetSessionRoom *r, char *out, size_t n)
+{
+    snprintf(out, n, "%s \xc2\xb7 %d of %d players%s", r->name, r->players, r->places,
+             r->locked ? " \xc2\xb7 password" : "");
+}
+
+static void dlg_draw(void)
+{
+    DlgLayout L = dlg_layout();
+    const char *b[3];
+    char info[700], line[200];
+    int i;
+    ThemeRect all;
+
+    dlg_buttons(b);
+    all.x = 0; all.y = 0; all.w = g_cw; all.h = g_ch;
+    theme_fill(all, THEME_INK_RGB_OR_BG, 0.6);
+#ifdef LAUNCHER_SHOWCASE
+    sc_box(L.box, 0.95, 1);
+#else
+    theme_panel(L.box, 0.3);
+#endif
+    theme_text_ex(L.title, dlg_title(), 16, 700, THEME_TEXT, THEME_LEFT, 0, THEME_FACE_BODY, 0);
+    dlg_info(info, sizeof info);
+    theme_text_wrapped(L.info, info, 12, g_dlg == DLG_LIST && !g_rooms_ok ? THEME_TEXT : THEME_TEXT_DIM);
+    for (i = 0; i < dlg_rows(); i++) {
+        int k = g_dlg_top + i;
+        ThemeRect r = L.rows;
+
+        r.y += i * 36; r.h = 32;
+        if (k == g_dlg_pick) {
+            theme_fill(r, THEME_ACCENT_RGB, 0.18);
+            theme_outline(r, THEME_ACCENT_RGB, 0.9, 1);
+        }
+        r.x += 12; r.w -= 24;
+        dlg_room_line(&g_rooms[k], line, sizeof line);
+        theme_text_ex(r, line, 13, k == g_dlg_pick ? 600 : 400, k == g_dlg_pick ? THEME_TEXT : THEME_TEXT_DIM,
+                      THEME_LEFT, 0, THEME_FACE_BODY, 0);
+    }
+    if (dlg_has_field()) {
+        ThemeRect f = L.field;
+        size_t n = strlen(g_dlg_text), k;
+
+        f.h = 32;
+        theme_fill(f, THEME_INK_RGB_OR_BG, 0.9);
+        theme_outline(f, THEME_ACCENT_RGB, 0.9, 1);
+        line[0] = 0;
+        for (k = 0; k < n && k < 60; k++)
+            strcat(line, "\xe2\x80\xa2");          /* a dot a letter: never the password */
+        if ((int)(g_pulse * 6.0) % 2 == 0)
+            strcat(line, "_");
+        f.x += 12; f.w -= 24;
+        theme_text_ex(f, line, 13, 400, THEME_TEXT, THEME_LEFT, 0, THEME_FACE_BODY, 0);
+    }
+    for (i = 0; i < L.nbtn; i++) {
+#ifdef LAUNCHER_SHOWCASE
+        sc_button_ex(L.btn[i], b[i], i == 0 && g_dlg != DLG_BUSY, i == g_dlg_btn || i == g_dlg_hot, 0, 0);
+#else
+        theme_panel(L.btn[i], i == g_dlg_btn || i == g_dlg_hot ? 1.0 : 0.3);
+        theme_text_ex(L.btn[i], b[i], 13, 700, i == g_dlg_btn ? THEME_GREEN : THEME_TEXT, THEME_CENTRE, 0,
+                      THEME_FACE_BODY, 0);
+#endif
+    }
+}
+
+/* ---- what the player does ---- */
+
+static void dlg_press(int btn)
+{
+    const char *b[3];
+    const char *what;
+    char hash[NET_SESSION_HASH_LEN + 1];
+
+    if (btn < 0 || btn >= dlg_buttons(b))
+        return;
+    what = b[btn];
+    if (!strcmp(what, "Cancel")) {
+        dlg_close();
+    } else if (!strcmp(what, "Look Again")) {
+        g_dlg_note[0] = 0;
+        find_look();
+    } else if (!strcmp(what, "OK")) {          /* the password set: its hash, or none */
+        if (g_dlg_text[0])
+            net_session_hash(g_dlg_text, g_settings.online_pass_hash);
+        else
+            g_settings.online_pass_hash[0] = 0;
+        settings_save();
+        dlg_close();
+    } else if (!strcmp(what, "Play")) {
+        dlg_close();
+        do_play_now();
+    } else if (!strcmp(what, "Join")) {
+        if (g_dlg == DLG_LIST && g_rooms[g_dlg_pick].locked) {
+            memset(g_dlg_text, 0, sizeof g_dlg_text);
+            g_dlg_btn = 0;
+            g_dlg = DLG_PASS_JOIN;
+            return;
+        }
+        hash[0] = 0;
+        if (g_dlg == DLG_PASS_JOIN)
+            net_session_hash(g_dlg_text, hash);
+        memset(g_dlg_text, 0, sizeof g_dlg_text);
+        snprintf(g_job_id, sizeof g_job_id, "%s", g_rooms[g_dlg_pick].id);
+        snprintf(g_job_hash, sizeof g_job_hash, "%s", hash);
+        g_dlg_note[0] = 0;
+        job_start(JOB_REVEAL, "Asking for the session's code" DLG_ELL);
+    }
+}
+
+static void dlg_nav(int dx, int dy, int accept, int cancel)
+{
+    const char *b[3];
+    int n = dlg_buttons(b);
+
+    if (cancel) {
+        dlg_press(n - 1);                     /* the last is always Cancel */
+        return;
+    }
+    if (dy && g_dlg == DLG_LIST && g_room_count) {
+        g_dlg_pick += dy;
+        if (g_dlg_pick < 0) g_dlg_pick = 0;
+        if (g_dlg_pick >= g_room_count) g_dlg_pick = g_room_count - 1;
+        if (g_dlg_pick < g_dlg_top) g_dlg_top = g_dlg_pick;
+        if (g_dlg_pick >= g_dlg_top + DLG_SHOWN) g_dlg_top = g_dlg_pick - DLG_SHOWN + 1;
+    }
+    if (dx) {
+        g_dlg_btn += dx;
+        if (g_dlg_btn < 0) g_dlg_btn = 0;
+        if (g_dlg_btn >= n) g_dlg_btn = n - 1;
+    }
+    if (accept)
+        dlg_press(g_dlg_btn);
+}
+
+static void dlg_char(unsigned ch)
+{
+    size_t len = strlen(g_dlg_text);
+
+    if (!dlg_has_field())
+        return;
+    if (ch == 8) {
+        if (len)
+            g_dlg_text[len - 1] = 0;
+    } else if (ch == 22) {                      /* paste: its first line */
+        char text[128];
+        const char *s;
+
+        if (lhost_paste(text, sizeof text))
+            for (s = text; *s && *s != '\r' && *s != '\n'; s++)
+                dlg_char((unsigned char)*s);
+    } else if (ch >= 32 && ch < 127 && len + 1 < sizeof g_dlg_text) {
+        g_dlg_text[len] = (char)ch;
+        g_dlg_text[len + 1] = 0;
+    }
+}
+
+static int dlg_hit_button(int mx, int my)
+{
+    DlgLayout L = dlg_layout();
+    int i;
+
+    for (i = 0; i < L.nbtn; i++)
+        if (mx >= L.btn[i].x && mx < L.btn[i].x + L.btn[i].w &&
+            my >= L.btn[i].y && my < L.btn[i].y + L.btn[i].h)
+            return i;
+    return -1;
+}
+
+static void dlg_click(int mx, int my)
+{
+    DlgLayout L = dlg_layout();
+    int b = dlg_hit_button(mx, my);
+
+    if (b >= 0) {
+        g_dlg_btn = b;
+        dlg_press(b);
+        return;
+    }
+    if (g_dlg == DLG_LIST && mx >= L.rows.x && mx < L.rows.x + L.rows.w &&
+        my >= L.rows.y && my < L.rows.y + L.rows.h) {
+        g_dlg_pick = g_dlg_top + (my - L.rows.y) / 36;
+        if (g_dlg_pick >= g_room_count)
+            g_dlg_pick = g_room_count - 1;
+    }
+}
+
+static void dlg_hover(int mx, int my)
+{
+    g_dlg_hot = dlg_hit_button(mx, my);
+}
+
 static void draw(void)
 {
     ThemeRect r;
@@ -3264,6 +3815,8 @@ int launcher_mouse_button(int button)
 void launcher_draw(void)
 {
     draw();
+    if (dlg_open())
+        dlg_draw();
 }
 
 void launcher_key(int key, int shift)
@@ -3286,6 +3839,10 @@ void launcher_key(int key, int shift)
 
 void launcher_char(unsigned ch)
 {
+    if (dlg_open()) {
+        dlg_char(ch);
+        return;
+    }
     if (g_release && g_rel != REL_READY) {
         setup_char(ch);
         return;
@@ -3316,6 +3873,10 @@ void launcher_click(int mx, int my)
 {
     int i;
 
+    if (dlg_open()) {
+        dlg_click(mx, my);
+        return;
+    }
     if (g_release && g_rel != REL_READY) {
         setup_click(mx, my);
         return;
@@ -3388,6 +3949,10 @@ void launcher_click(int mx, int my)
         row_move(&rows[i], dir ? dir : 1);
         if (g_tab == TAB_LINK)
             link_rows_changed();
+        if (g_tab == TAB_LINK && i < g_link_count && rows[i].kind == ROW_ACTION) {
+            link_action(rows[i].action);
+            return;
+        }
     } else if (g_tab == TAB_LINK && link_can_share() &&
                mx >= g_link_panel.x && mx < g_link_panel.x + g_link_panel.w &&
                my >= g_link_panel.y && my < g_link_panel.y + g_link_panel.h) {
@@ -3404,6 +3969,10 @@ void launcher_hover(int mx, int my)
 {
     int i;
 
+    if (dlg_open()) {
+        dlg_hover(mx, my);
+        return;
+    }
 #ifdef LAUNCHER_SHOWCASE
     sc_hover_at(mx, my);
     if (g_sc_open < 0)
@@ -3427,7 +3996,7 @@ void launcher_wheel(int rows, int mx, int my)
 {
     int last = BIND_TOTAL_ROWS - BIND_ROWS_VISIBLE, top, k;
 
-    if (!rows || g_tab != TAB_INPUT || g_capturing)
+    if (!rows || g_tab != TAB_INPUT || g_capturing || dlg_open())
         return;
 #ifdef LAUNCHER_SHOWCASE
     if (g_sc_open < 0)
@@ -3462,6 +4031,7 @@ void launcher_tick(void)
     if (g_rel == REL_BUILDING)
         release_tick();
     upd_tick();
+    dlg_tick();
     g_pad_seen = pad_poll(&dx, &dy, &a, &b, &t);
 #ifdef LAUNCHER_HERO
     hx_tick();

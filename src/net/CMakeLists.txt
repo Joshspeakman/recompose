@@ -3,7 +3,7 @@
 # addresses to give friends. Used by the runtime (xbox_kernel) and the
 # launcher alike.
 
-add_library(xbox_net STATIC net_upnp.c)
+add_library(xbox_net STATIC net_upnp.c net_session.c)
 target_include_directories(xbox_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(TARGET libminiupnpc-static)

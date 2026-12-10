@@ -293,6 +293,14 @@ typedef struct RecompSettings {
     char lobby_url[160];
     char edgegap_app[64];       /* the app and version the account starts */
     char edgegap_version[32];
+
+    /* A host's listing on that server's session list (the launcher's; the
+     * game never reads them): "private" (the code is the key) or "public"
+     * (Find a Game shows it), the name shown, and the password's hash -- 16
+     * hex digits of SHA-256("room:" + password), never the password. */
+    char online_listing[8];
+    char online_name[132];
+    char online_pass_hash[20];
 } RecompSettings;
 
 /* The picture settings' ranges and their neutral values (RecompSettings). */

@@ -365,6 +365,7 @@ void recomp_settings_defaults(RecompSettings *s)
     snprintf(s->online_from, sizeof s->online_from, "fly");
     snprintf(s->edgegap_app, sizeof s->edgegap_app, "recompose-online-server");
     snprintf(s->edgegap_version, sizeof s->edgegap_version, "v1");
+    snprintf(s->online_listing, sizeof s->online_listing, "private");
     snprintf(s->coop, sizeof s->coop, "off");
     s->coop_port         = RECOMP_COOP_DEFAULT_PORT;
     if (g_title_settings) {
@@ -488,6 +489,19 @@ static void settings_from_table(RecompSettings *s)
         snprintf(s->edgegap_app, sizeof s->edgegap_app, "%s", v);
     if ((v = from_table("edgegap_version")) != NULL && *v)
         snprintf(s->edgegap_version, sizeof s->edgegap_version, "%s", v);
+    if ((v = from_table("online_listing")) != NULL)
+        snprintf(s->online_listing, sizeof s->online_listing, "%s",
+                 ieq(v, "public") ? "public" : "private");
+    if ((v = from_table("online_name")) != NULL)
+        snprintf(s->online_name, sizeof s->online_name, "%s", v);
+    if ((v = from_table("online_pass_hash")) != NULL) {
+        size_t i, n = strlen(v);
+        int hex = n == 16;
+
+        for (i = 0; hex && i < n; i++)
+            hex = (v[i] >= '0' && v[i] <= '9') || (v[i] >= 'a' && v[i] <= 'f');
+        snprintf(s->online_pass_hash, sizeof s->online_pass_hash, "%s", hex ? v : "");
+    }
 }
 
 int recomp_settings_read(const char *path, RecompSettings *s)
@@ -552,6 +566,7 @@ static const char *const k_written_keys[] = {
     "game_dir", "syslink", "syslink_host", "syslink_port", "syslink_code", "syslink_upnp",
     "coop", "coop_port", "online_server", "online_via",
     "online_from", "lobby_url", "edgegap_app", "edgegap_version",
+    "online_listing", "online_name", "online_pass_hash",
 };
 
 /* The lines of the file at `path` whose key is not one of those, joined;
@@ -881,6 +896,21 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
     fprintf(f, "edgegap_app = %s\nedgegap_version = %s\n",
             s->edgegap_app[0] ? s->edgegap_app : "recompose-online-server",
             s->edgegap_version[0] ? s->edgegap_version : "v1");
+    fprintf(f,
+        "#\n"
+        "# A host's listing on that server: private (friends join with the session\n"
+        "# code) or public (listed under Find a Game, with the name below). The\n"
+        "# password is kept only as its hash.\n"
+        "online_listing = %s\n",
+        strcmp(s->online_listing, "public") == 0 ? "public" : "private");
+    if (s->online_name[0])
+        fprintf(f, "online_name = %s\n", s->online_name);
+    else
+        fprintf(f, "# online_name =\n");
+    if (s->online_pass_hash[0])
+        fprintf(f, "online_pass_hash = %s\n", s->online_pass_hash);
+    else
+        fprintf(f, "# online_pass_hash =\n");
 
     kept_write(f, kept);
     free(kept);

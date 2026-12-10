@@ -1143,6 +1143,9 @@ static int sc_draw_rows(const Row *rows, int count, int wrap_help)
                 snprintf(value, sizeof value, "%s", row->empty);
                 dim_value = 1;
             }
+        } else if (row->kind == ROW_ACTION && !value[0] && row->empty) {
+            snprintf(value, sizeof value, "%s", row->empty);
+            dim_value = 1;
         }
         sc_row_value(rr, value, dim_value);
         if (row_can(row, -1) || row_can(row, 1))
@@ -1790,6 +1793,12 @@ static int hx_extras_nav(int dx, int dy, int accept, int cancel, int tabdelta)
     if (accept)
         hx_extras_open_item();
     return 1;
+}
+
+/* The Online panel's rows have the keys (not its SET UP A SERVER button, not the help). */
+static int sc_link_open(void)
+{
+    return g_sc_open == TAB_LINK && !g_sc_adv_focus && !g_hx_help && !g_hx_extras;
 }
 
 /* 1 when the layout handled it; 0 sends it on to the plain launcher's (a

@@ -57,6 +57,7 @@ static int sc_tiles(void) { return g_upd != UPD_OFF ? SC_TILES : SC_TILES - 1; }
 static int g_sc_hover = SC_NONE, g_sc_pressed = SC_NONE;
 static int g_sc_focus = -1;               /* -1 the cards, else a tile */
 static int g_sc_open = -1;                /* a panel: the Tab it shows, or -1 */
+static int sc_link_open(void) { return g_sc_open == TAB_LINK; }   /* (its rows have the keys) */
 /* The Graphics panel's ADVANCED button has the keys (up from its first row). */
 static int g_sc_adv_focus;
 
@@ -504,6 +505,9 @@ static int sc_draw_rows(const Row *rows, int count, int wrap_help)
                 snprintf(value, sizeof value, "%s", row->empty);
                 dim_value = 1;
             }
+        } else if (row->kind == ROW_ACTION && !value[0] && row->empty) {
+            snprintf(value, sizeof value, "%s", row->empty);
+            dim_value = 1;
         }
         sc_row_value(rr, value, dim_value);
         if (row_can(row, -1) || row_can(row, 1))
