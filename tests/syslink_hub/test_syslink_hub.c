@@ -27,6 +27,9 @@
 
 #include "xbox_net_udp.h"
 
+/* xbox_net_udp.c wakes the network card when a frame comes in; none here. */
+void xbox_NicWake(void) { }
+
 static int g_fail;
 
 #define CHECK(cond, what) do { \

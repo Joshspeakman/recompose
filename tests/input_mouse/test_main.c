@@ -8,6 +8,7 @@
  */
 #include "input_bindings.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,9 @@
 #else
 #  include <time.h>
 #endif
+
+/* input_bindings.c counts a scripted press in lockstep ticks; none here. */
+uint32_t recomp_lockstep_tick(void) { return 0; }
 
 static int failures;
 
