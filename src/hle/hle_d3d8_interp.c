@@ -43,7 +43,11 @@
  *      Blended draws only: an opaque piece of the level matched this way
  *      took the place of the one the frame before drew there, which was
  *      then neither blended nor filled in (TS2, 24 Nov 2026: on a fast turn
- *      a slab of sky down the screen's edge the camera was leaving).
+ *      a slab of sky down the screen's edge the camera was leaving). And
+ *      never a mesh drawn with the same bytes two frames running
+ *      (InterpDraw.fixed): TS2 has blending on for its walls too, so a wall
+ *      going out of view was paired with one coming into it, and the same
+ *      slab opened on turns of 8 to 12 degrees a frame (23 Dec 2026).
  * Unmatched draws are drawn as N drew them.
  *
  * Blending (the registers: xbox_D3D8SetInterpRegisters, interp_projection,
@@ -118,6 +122,7 @@ typedef struct {
     int cut;                                     /* matched, but a matrix jumped */
     int reads_proj;                              /* its program reads the projection */
     int reads_whole;                             /* ... the whole transform (g_whole) */
+    int fixed;                                   /* the frame before drew the same bytes */
     uint32_t groups;                             /* the affine matrices it reads */
 } InterpDraw;
 
@@ -210,6 +215,8 @@ unsigned long hle_d3d8_interp_presents(void)
     return g_presents_total;
 }
 
+static int drawn_before(const HleInterpDrawKey *k);
+
 /* ------------------------------------------------------------- the lists */
 
 static int grow(uint8_t **buf, size_t *cap, size_t need)
@@ -286,6 +293,7 @@ void hle_d3d8_interp_draw(void (*fn)(const void *arg), const void *arg, size_t s
     l->draws[l->ndraws].match = -1;
     l->draws[l->ndraws].tier = 0;
     l->draws[l->ndraws].cut = 0;
+    l->draws[l->ndraws].fixed = drawn_before(key);
     /* Only what the program reads is the draw's: a register it never reads
      * holds whatever was last put there, and may jump about. Asked now,
      * while the draw's program is the one bound. */
@@ -362,6 +370,25 @@ static uint64_t key_same(const HleInterpDrawKey *k)
     return mix(h, (uint64_t)(uintptr_t)k->target);
 }
 
+/* Whether the frame before drew the same mesh (key_same): asked as each draw
+ * is kept, so it holds for frames that are never matched too. One slot a
+ * hash; a mesh that loses its slot to another reads as new for a frame,
+ * which is what it was taken for before. */
+static int drawn_before(const HleInterpDrawKey *k)
+{
+    static struct { uint64_t key; unsigned long frame; int before; } seen[8192];
+    uint64_t h = key_same(k);
+    unsigned long now = g_swaps + 1;             /* 0 is an empty slot */
+    size_t at = (size_t)((h ^ (h >> 29)) & (sizeof seen / sizeof seen[0] - 1));
+
+    if (seen[at].key == h && seen[at].frame == now)
+        return seen[at].before;                  /* another copy, this frame */
+    seen[at].before = seen[at].key == h && seen[at].frame + 1 == now;
+    seen[at].key = h;
+    seen[at].frame = now;
+    return seen[at].before;
+}
+
 static uint64_t key_shape(const HleInterpDrawKey *k)
 {
     uint64_t h = mix(0x51ED270B27A3C1D5ull, k->vs);
@@ -432,7 +459,7 @@ static void match_tier(InterpList *cur, const InterpList *prev, key_fn key, int 
     /* Chains in draw order: insert from the end. */
     for (j = prev->ndraws - 1; j >= 0; j--) {
         int slot;
-        if (used[j] || (tier == 3 && !prev->draws[j].key.blended))
+        if (used[j] || (tier == 3 && (!prev->draws[j].key.blended || prev->draws[j].fixed)))
             continue;
         keys[j] = key(&prev->draws[j].key);
         slot = (int)(keys[j] & (uint64_t)(size - 1));
@@ -447,7 +474,7 @@ static void match_tier(InterpList *cur, const InterpList *prev, key_fn key, int 
         double best_dist = 0.0;
         const float *t;
 
-        if (d->match >= 0 || (tier == 3 && !d->key.blended))
+        if (d->match >= 0 || (tier == 3 && (!d->key.blended || d->fixed)))
             continue;
         k = key(&d->key);
         t = tier == 1 || tier == 4 ? draw_translation(cur, i, ti) : NULL;

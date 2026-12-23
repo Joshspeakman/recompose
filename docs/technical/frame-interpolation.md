@@ -138,7 +138,11 @@ outweighed a level that turned past the limit by primitives alone.
 
 **Matching, tier 3** is for blended draws only: an opaque piece of the
 level matched by program and layout alone could take the place of the one
-the frame before drew there.
+the frame before drew there. TimeSplitters 2 draws its walls with blending on,
+so a mesh drawn with the same bytes two frames running is left out of this
+tier too (`InterpDraw.fixed`). Before that (23 December 2026) a wall leaving
+the view was paired with one coming into it, and neither was drawn at the
+edge the camera was leaving.
 
 **What only one of the two frames drew** (November 2026, TimeSplitters 2,
 whose in-between frames showed the sky through doorways on fast mouse turns).
