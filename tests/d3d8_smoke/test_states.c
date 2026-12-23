@@ -76,6 +76,42 @@ static void check_blend_factors(void)
     }
 }
 
+/* The polygon offset: applied to solid fills while it is on, and gone when it
+ * is turned off with nothing else changed. */
+static void check_depth_bias(void)
+{
+    static const struct { DWORD on, fill; float slope, bias; float want_slope; INT want_bias; } cases[] = {
+        {1, D3DFILL_SOLID,     -0.2f, -15.0f, -0.2f, -15},
+        {1, D3DFILL_SOLID,     -0.2f, -30.0f, -0.2f, -30},
+        {0, D3DFILL_SOLID,     -0.2f, -30.0f,  0.0f,   0},
+        {1, D3DFILL_SOLID,      0.0f,  -0.5f,  0.0f,  -1},
+        {1, D3DFILL_WIREFRAME, -0.2f, -15.0f,  0.0f,   0},
+    };
+    unsigned i;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ID3D11RasterizerState *state = NULL;
+        D3D11_RASTERIZER_DESC desc;
+        rs[D3DRS_SOLIDOFFSETENABLE] = cases[i].on;
+        rs[D3DRS_FILLMODE] = cases[i].fill;
+        memcpy(&rs[D3DRS_SLOPESCALEDEPTHBIAS], &cases[i].slope, 4);
+        memcpy(&rs[D3DRS_DEPTHBIAS], &cases[i].bias, 4);
+        d3d8_states_apply();
+        ID3D11DeviceContext_RSGetState(context, &state);
+        CHECK("rasterizer state bound", state != NULL);
+        if (!state) continue;
+        ID3D11RasterizerState_GetDesc(state, &desc);
+        if (desc.DepthBias != cases[i].want_bias ||
+            desc.SlopeScaledDepthBias != cases[i].want_slope) {
+            printf("FAIL: polygon offset case %u: bias %d slope %g\n", i, desc.DepthBias,
+                   desc.SlopeScaledDepthBias);
+            failures++;
+        }
+        ID3D11RasterizerState_Release(state);
+    }
+    rs[D3DRS_SOLIDOFFSETENABLE] = 0;
+    rs[D3DRS_FILLMODE] = D3DFILL_SOLID;
+}
+
 int main(void)
 {
     D3D11_DEPTH_STENCIL_DESC desc;
@@ -157,6 +193,7 @@ int main(void)
     desc = apply();
     CHECK("cache recreates after shutdown", desc.StencilWriteMask == 0x5A);
     check_blend_factors();
+    check_depth_bias();
     d3d8_states_shutdown();
     ID3D11DeviceContext_ClearState(context);
     ID3D11DeviceContext_Release(context);

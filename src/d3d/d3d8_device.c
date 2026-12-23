@@ -2066,6 +2066,30 @@ static int feedback_scratch(RhiImage *target)
     return 1;
 }
 
+/* What the point list being drawn adds to its depth (offset_points). */
+static float g_point_depth_offset;
+
+/* The polygon offset of a point list (Xbox D3DRS_POINTOFFSETENABLE). A host's
+ * depth bias is for triangles -- D3D11 says points never get it -- so the
+ * viewport's depth range moves instead, for these draws only. A point has no
+ * slope, which leaves the bias, in steps of a 24-bit depth buffer.
+ * TimeSplitters 2 draws the points that test whether a light shows at
+ * (-100, -100). */
+static void offset_points(uint32_t topology)
+{
+    const DWORD *rs = g_device_state.render_states;
+    float offset = 0.0f;
+
+    if (topology == RHI_TOPOLOGY_POINTS && rs[D3DRS_POINTOFFSETENABLE]) {
+        memcpy(&offset, &rs[D3DRS_DEPTHBIAS], 4);
+        offset *= d3d8_depth_bias_scale() / 16777216.0f;
+    }
+    if (offset != g_point_depth_offset) {
+        g_point_depth_offset = offset;
+        apply_host_viewport();
+    }
+}
+
 /* Bind the copy on every stage that holds the current target. Returns the
  * stages it bound, for feedback_end. */
 static DWORD feedback_begin(void)
@@ -2122,6 +2146,7 @@ static HRESULT __stdcall dev_DrawPrimitive(IDirect3DDevice8 *self, D3DPRIMITIVET
     /* Prepare pipeline: shaders, input layout, constant buffers, render states */
     d3d8_shaders_prepare_draw(g_device_state.vertex_shader);  /* VS, then the combiner PS or the fixed-function one */
     d3d8_states_apply();
+    offset_points(topology);
 
     rhi_set_topology(topology);
     stage0_probe();
@@ -2146,6 +2171,7 @@ static HRESULT __stdcall dev_DrawIndexedPrimitive(IDirect3DDevice8 *self, D3DPRI
     /* Vertex shader: try programmable VS first, fall back to FVF fixed-function */
     d3d8_shaders_prepare_draw(g_device_state.vertex_shader);  /* VS, then the combiner PS or the fixed-function one */
     d3d8_states_apply();
+    offset_points(topology);
 
     rhi_set_topology(topology);
     stage0_probe();
@@ -2435,6 +2461,7 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
      * draw at all. */
     d3d8_place_2d_draw(pVertexData, VertexStreamZeroStride, vertex_count);
     d3d8_states_apply();
+    offset_points(topology);
 
     rhi_set_topology(topology);
     stage0_probe();
@@ -2492,6 +2519,7 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
      * draw at all. */
     d3d8_place_2d_draw(pVertexData, VertexStreamZeroStride, NumVertices);
     d3d8_states_apply();
+    offset_points(topology);
 
     rhi_set_topology(topology);
     stage0_probe();
@@ -2872,6 +2900,12 @@ static void apply_host_viewport(void)
     hv.height    = (FLOAT)vp->Height * sy;
     hv.min_depth = vp->MinZ;
     hv.max_depth = vp->MaxZ;
+    if (g_point_depth_offset != 0.0f) {
+        hv.min_depth += g_point_depth_offset;
+        hv.max_depth += g_point_depth_offset;
+        if (hv.min_depth < 0.0f) hv.min_depth = 0.0f;
+        if (hv.max_depth > 1.0f) hv.max_depth = 1.0f;
+    }
 
     /* In widescreen the whole scene is stretched horizontally at present,
      * which is right for geometry that went through a widened projection

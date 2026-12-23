@@ -268,6 +268,18 @@ D3D11_RASTERIZER_DESC rast_desc = {
 };
 ```
 
+The Xbox's polygon offset (its render states 77 slope scale, 78 bias, 79 on
+for points, 81 on for solid fills) becomes the rasterizer state's
+`SlopeScaledDepthBias` and `DepthBias`. A title that draws a surface in
+several layers asks for it so that the later layers win the depth test.
+Without it the layers come out level to the last bit or two of depth, and the
+test's answer changes from one block of pixels to the next: a checkerboard of
+missing layer, worst where the surface is cut by the screen's edge. Host
+depth bias does not cover points, so a point list has its viewport's depth
+range moved by the bias instead. `RECOMP_D3D8_DEPTH_BIAS=<n>` multiplies
+the title's offset: 0 leaves it out, and 10 shows where the title's own is
+too small on a host.
+
 ## FVF to Input Layouts
 
 D3D8 uses Flexible Vertex Format (FVF) flags to describe vertex data. D3D11 uses input layout objects. The translation:

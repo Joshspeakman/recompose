@@ -44,6 +44,7 @@
  * Forwarded but not yet used by the host: SHADEMODE, DITHERENABLE,
  * NORMALIZENORMALS, RESULTARG, BUMPENVMAT*, MIPMAPLODBIAS,
  * MAXMIPLEVEL, BORDERCOLOR. Not forwarded: WRAP0-3, VERTEXBLEND, LOCALVIEWER, ZBIAS,
+ * the polygon offset of wireframe (80),
  * EDGEANTIALIAS, BLENDCOLOR, the back-face material and two-sided lighting
  * states, point sprite and multisample states, and the
  * texture stage states ADDRESSW, BUMPENVLSCALE/LOFFSET,
@@ -384,6 +385,13 @@ static const struct {
     {  72, D3DRS_STENCILMASK,      AS_IS },
     {  73, D3DRS_STENCILWRITEMASK, AS_IS },
     {  74, D3DRS_BLENDOP,          BLENDOP },
+    /* The polygon offset, floats as their bits. TimeSplitters 2 draws a
+     * room's blended layers over its first at (-15, -0.2) and (-30, -0.2);
+     * without it surfaces lying on each other fought for the depth buffer. */
+    {  77, D3DRS_SLOPESCALEDEPTHBIAS, AS_IS },
+    {  78, D3DRS_DEPTHBIAS,        AS_IS },
+    {  79, D3DRS_POINTOFFSETENABLE, AS_IS },
+    {  81, D3DRS_SOLIDOFFSETENABLE, AS_IS },
     {  92, D3DRS_FOGENABLE,        AS_IS },
     {  93, D3DRS_FOGTABLEMODE,     AS_IS },
     {  94, D3DRS_FOGSTART,         AS_IS },  /* float bits */

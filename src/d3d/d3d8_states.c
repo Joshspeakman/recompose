@@ -15,6 +15,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 
 /* ================================================================
  * Cached state objects
@@ -27,7 +28,7 @@ static RhiSampler     *g_sampler_states[4] = { NULL, NULL, NULL, NULL };
 
 /* Last known render state identity for dirty detection */
 static DWORD g_last_blend_hash = 0;
-static DWORD g_last_raster_hash = 0;
+static RhiRasterDesc g_last_raster_desc;
 static RhiDepthDesc g_last_ds_desc;
 
 /* ================================================================
@@ -116,13 +117,6 @@ static DWORD hash_blend_states(const DWORD *rs)
            (rs[D3DRS_COLORWRITEENABLE] << 16);
 }
 
-static DWORD hash_raster_states(const DWORD *rs, BOOL scissor)
-{
-    return rs[D3DRS_CULLMODE] ^
-           (rs[D3DRS_FILLMODE] << 4) ^
-           (scissor ? 0x100u : 0u);
-}
-
 /* ================================================================
  * State object creation
  * ================================================================ */
@@ -208,16 +202,25 @@ static int depth_clamp(void)
     return on;
 }
 
+/* How much of the title's polygon offset is applied. RECOMP_D3D8_DEPTH_BIAS
+ * is a multiplier, 1 unless set: 0 leaves the offset out, for comparing, and
+ * a large one shows where the title's own is still too small on this host. */
+float d3d8_depth_bias_scale(void)
+{
+    static float scale = -1.0f;
+
+    if (scale < 0.0f) {
+        const char *e = getenv("RECOMP_D3D8_DEPTH_BIAS");
+        scale = e && *e ? (float)atof(e) : 1.0f;
+        if (!(scale >= 0.0f))
+            scale = 1.0f;
+    }
+    return scale;
+}
+
 static void update_rasterizer_state(const DWORD *rs, BOOL scissor)
 {
-    DWORD hash = hash_raster_states(rs, scissor);
     RhiRasterDesc rd;
-
-    if (hash == g_last_raster_hash && g_raster_state) return;
-    g_last_raster_hash = hash;
-
-    rhi_raster_state_destroy(g_raster_state);
-    g_raster_state = NULL;
 
     memset(&rd, 0, sizeof(rd));
 
@@ -243,10 +246,27 @@ static void update_rasterizer_state(const DWORD *rs, BOOL scissor)
     rd.scissor = scissor ? 1 : 0;
     rd.multisample = 0;
     rd.antialiased_lines = 0;
+    if (rs[D3DRS_SOLIDOFFSETENABLE] && rd.fill == RHI_FILL_SOLID) {
+        float slope, bias;
 
+        memcpy(&slope, &rs[D3DRS_SLOPESCALEDEPTHBIAS], 4);
+        memcpy(&bias, &rs[D3DRS_DEPTHBIAS], 4);
+        slope *= d3d8_depth_bias_scale();
+        bias *= d3d8_depth_bias_scale();
+        rd.slope_scaled_depth_bias = slope;
+        /* whole steps on the host: a part of one is rounded away from zero,
+         * so an offset asked for is never lost */
+        rd.depth_bias = (int32_t)(bias < 0.0f ? floorf(bias) : ceilf(bias));
+    }
+
+    /* Zeroed padding makes the complete descriptor comparable. */
+    if (g_raster_state && memcmp(&rd, &g_last_raster_desc, sizeof rd) == 0) return;
+    rhi_raster_state_destroy(g_raster_state);
     g_raster_state = rhi_raster_state_create(&rd);
     if (!g_raster_state)
         fprintf(stderr, "D3D8: CreateRasterizerState failed\n");
+    else
+        memcpy(&g_last_raster_desc, &rd, sizeof rd);
 }
 
 /* ================================================================
@@ -449,7 +469,7 @@ void d3d8_states_shutdown(void)
         g_sampler_states[i] = NULL;
     sampler_cache_shutdown();
     g_last_blend_hash = 0;
-    g_last_raster_hash = 0;
+    memset(&g_last_raster_desc, 0, sizeof g_last_raster_desc);
 }
 
 void d3d8_states_apply(void)

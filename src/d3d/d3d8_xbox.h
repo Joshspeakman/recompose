@@ -349,11 +349,18 @@ typedef enum D3DRENDERSTATETYPE {
     D3DRS_MULTISAMPLEMASK          = 162,
     D3DRS_COLORWRITEENABLE         = 168,
     D3DRS_BLENDOP                  = 171,
+    /* The Xbox's polygon offset (its render states 77 to 79 and 81), under
+     * D3D9's numbers for the nearest thing. The slope scale and the bias
+     * are float bits; the bias counts steps of a 24-bit depth buffer. */
+    D3DRS_SLOPESCALEDEPTHBIAS      = 175,
+    D3DRS_SOLIDOFFSETENABLE        = 176,
+    D3DRS_POINTOFFSETENABLE        = 177,
+    D3DRS_DEPTHBIAS                = 195,
     /* The final combiner's own two constants (NV2A SPECULAR_FOG_FACTOR 0/1),
      * Xbox D3DRS_PSFINALCOMBINERCONSTANT0/1. Not the last stage's C0/C1.
      * Just below the pixel-shader block, so one range (198-253) is every
      * state the combiners read; 254 is SHADOWFUNC and the device keeps 256
-     * states. Nothing else uses 172-199: the D3D8 states above end at 173. */
+     * states. Of 172-197 only the polygon offset's four above are used. */
     D3DRS_PSFINALCOMBINERCONSTANT0 = 198,
     D3DRS_PSFINALCOMBINERCONSTANT1 = 199,
     /* Xbox-specific render states (200+) */
