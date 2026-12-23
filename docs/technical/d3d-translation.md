@@ -216,6 +216,12 @@ The key D3D8 texture stage states and how they map to shader flags:
 
 The D3DTOP_MODULATE case is the most common in Burnout 3 -- it multiplies the texture sample with the vertex color, which provides ambient occlusion baked into vertex colors.
 
+`D3DTSS_MIPMAPLODBIAS`, which makes a stage read a sharper or softer mip
+level, is added in the pixel shader (`SampleBias`), only in the shaders of
+draws that ask for it. Metal samplers have no working bias, so in the shader
+it is the same on every renderer. `RECOMP_D3D8_LOD_BIAS=0` leaves the
+title's out; any other number is used for every mipmapped stage.
+
 ## Render State Translation
 
 D3D8 has over 200 render states. Each maps to one or more D3D11 state objects:
@@ -279,6 +285,19 @@ depth bias does not cover points, so a point list has its viewport's depth
 range moved by the bias instead. `RECOMP_D3D8_DEPTH_BIAS=<n>` multiplies
 the title's offset: 0 leaves it out, and 10 shows where the title's own is
 too small on a host.
+
+### Glows at the eye
+
+A title can name two distances with `xbox_D3D8SetGlowFade(from, to)`. A
+sprite (a list of quads through a perspective projection) added onto the
+picture then fades out as it reaches the eye, wherever it is larger than the
+view: full from `to`, gone at `from`. TimeSplitters 2 spawns its plasma
+bolts' glow 0.02 to 1.1 units from the eye of a player they hit, and each of
+its sprites is 1.6 to 2.1 units across, so they washed the screen white for one
+to four frames.
+Small sprites as near, such as a gun's, and trails (strips) are drawn as the
+title draws them. `RECOMP_GLOW_FADE=0` (`glow_fade = 0`) turns it off, and
+`RECOMP_GLOW_FADE=<from>,<to>` sets the distances.
 
 ## FVF to Input Layouts
 

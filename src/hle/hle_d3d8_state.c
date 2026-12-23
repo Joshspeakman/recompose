@@ -42,8 +42,7 @@
  * object D3DDevice_SetPixelShader selects, not from the render states.
  *
  * Forwarded but not yet used by the host: SHADEMODE, DITHERENABLE,
- * NORMALIZENORMALS, RESULTARG, BUMPENVMAT*, MIPMAPLODBIAS,
- * MAXMIPLEVEL, BORDERCOLOR. Not forwarded: WRAP0-3, VERTEXBLEND, LOCALVIEWER, ZBIAS,
+ * NORMALIZENORMALS, RESULTARG, BUMPENVMAT*, MAXMIPLEVEL. Not forwarded: WRAP0-3, VERTEXBLEND, LOCALVIEWER, ZBIAS,
  * the polygon offset of wireframe (80),
  * EDGEANTIALIAS, BLENDCOLOR, the back-face material and two-sided lighting
  * states, point sprite and multisample states, and the

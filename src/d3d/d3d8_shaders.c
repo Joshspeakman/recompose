@@ -18,6 +18,7 @@
 
 #include "d3d8_internal.h"
 #include "d3d8_fvf.h"
+#include "recomp_config.h"   /* RECOMP_GLOW_FADE */
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
@@ -309,9 +310,11 @@ static const char g_ps_body[] =
     "    uint4  StageAlpha[4];\n"
     "    uint4  AlphaOnly;\n"
     "    // Per-stage texel -> normalised scale; 1 unless the texture is linear\n"
-    "    float4 TexScale[4];\n"
-    "};\n"
-    "\n"
+    "    float4 TexScale[4];\n";
+
+/* Between the two: the mip bias and the glow fade, in a shader whose
+ * signature has them, and the buffer's end. */
+static const char g_ps_input[] =
     "struct PS_IN {\n"   /* the same interface as VS_OUT above */
     "    float4 pos      : SV_POSITION;\n"
     "    float4 diffuse  : COLOR0;\n"
@@ -484,6 +487,83 @@ static const char g_ps_end[] =
     "    return current;\n"
     "}\n";
 
+/* RECOMP_D3D8_LOD_BIAS (diagnostic): 0 leaves the title's mip bias out, for
+ * comparing; any other number is every mipmapped stage's bias. */
+float d3d8_lod_bias(DWORD stage)
+{
+    static int set = -1;                         /* 0 the title's, 1 this one */
+    static float forced;
+    const DWORD *tss = d3d8_GetTSS(stage);
+    float bias;
+
+    if (set < 0) {
+        const char *e = getenv("RECOMP_D3D8_LOD_BIAS");
+        set = e && *e;
+        forced = set ? (float)atof(e) : 0.0f;
+    }
+    if (!tss || (!set && !tss[D3DTSS_MIPMAPLODBIAS]) ||
+        (tss[D3DTSS_MIPFILTER] != D3DTEXF_POINT && tss[D3DTSS_MIPFILTER] != D3DTEXF_LINEAR))
+        return 0.0f;
+    if (set)
+        bias = forced;
+    else
+        memcpy(&bias, &tss[D3DTSS_MIPMAPLODBIAS], sizeof bias);   /* a float's bits */
+    return bias >= -15.99f && bias <= 15.99f ? bias : 0.0f;   /* a sampler's range; not a number: none */
+}
+
+/* The glow fade (d3d8_glow_fade). RECOMP_GLOW_FADE / glow_fade: 0 leaves it
+ * out; <from>,<to> sets the distances, whatever the title named. */
+static float g_glow_from, g_glow_to;
+static float g_glow_w = 1.0f, g_glow_h = 1.0f;
+
+static int g_glow_sprites;
+
+void d3d8_glow_sprites(int on)
+{
+    g_glow_sprites = on;
+}
+
+void d3d8_glow_view(float width, float height)
+{
+    g_glow_w = width > 1.0f ? width : 1.0f;
+    g_glow_h = height > 1.0f ? height : 1.0f;
+}
+
+void xbox_D3D8SetGlowFade(float from, float to)
+{
+    g_glow_from = from;
+    g_glow_to = to;
+}
+
+int d3d8_glow_fade(float out[4])
+{
+    static int set = -1;                         /* 0 off, 1 the title's, 2 these */
+    static float set_from, set_to;
+    const DWORD *rs = d3d8_GetRenderStates();
+    float from, to;
+
+    if (set < 0) {
+        const char *v = recomp_config_lookup("RECOMP_GLOW_FADE", "glow_fade");
+        set = 1;
+        if (v && *v)
+            set = sscanf(v, "%f,%f", &set_from, &set_to) == 2 ? 2 : strcmp(v, "0") && strcmp(v, "off");
+    }
+    from = set == 2 ? set_from : g_glow_from;
+    to = set == 2 ? set_to : g_glow_to;
+    if (!g_glow_sprites || !set || !(to > from) || !rs || !rs[D3DRS_ALPHABLENDENABLE] ||
+        rs[D3DRS_DESTBLEND] != D3DBLEND_ONE ||
+        rs[D3DRS_BLENDOP] > 1 /* not added */ ||
+        !d3d8_vsh_bound_uses_projection() || d3d8_vsh_bound_projection_is_ortho())
+        return 0;
+    if (out) {
+        out[0] = from;
+        out[1] = 1.0f / (to - from);
+        out[2] = rs[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA ? -g_glow_w : g_glow_w;
+        out[3] = g_glow_h;
+    }
+    return 1;
+}
+
 /* Build the fixed-function pixel shader source for a texture signature.
  *
  * The signature packs 2 bits per stage (stages 0..3, low bits first):
@@ -497,6 +577,10 @@ static const char g_ps_end[] =
  */
 #define FF_PS_SRC_SIZE 16384
 #define FF_PS_SIG_ALPHA_TEST 0x100u
+/* A stage with a texture has a mip bias (d3d8_lod_bias). */
+#define FF_PS_SIG_LOD_BIAS   0x200u
+/* The draw is a glow that fades near the eye (d3d8_glow_fade). */
+#define FF_PS_SIG_GLOW_FADE  0x400u
 
 static void build_ps_source(UINT sig, char *buf, int bufsize)
 {
@@ -513,6 +597,12 @@ static void build_ps_source(UINT sig, char *buf, int bufsize)
                         "SamplerState samp%d : register(s%d);\n", i, i);
     }
     off += snprintf(buf + off, bufsize - off, "%s", g_ps_body);
+    if (sig & (FF_PS_SIG_LOD_BIAS | FF_PS_SIG_GLOW_FADE))
+        off += snprintf(buf + off, bufsize - off, "    float4 LodBias;\n    float4 GlowFade;\n");
+    off += snprintf(buf + off, bufsize - off, "};\n\n");
+    if (sig & FF_PS_SIG_LOD_BIAS)
+        off += snprintf(buf + off, bufsize - off, "%s", D3D8_HLSL_LOD_BIAS("LodBias"));
+    off += snprintf(buf + off, bufsize - off, "%s", g_ps_input);
 
     for (i = 0; i < 4; i++) {
         UINT dim = (sig >> (i * 2)) & 3u;
@@ -527,6 +617,8 @@ static void build_ps_source(UINT sig, char *buf, int bufsize)
     off += snprintf(buf + off, bufsize - off, "%s", g_ps_tail);
     if (sig & FF_PS_SIG_ALPHA_TEST)
         off += snprintf(buf + off, bufsize - off, "%s", g_ps_alpha_test);
+    if (sig & FF_PS_SIG_GLOW_FADE)
+        off += snprintf(buf + off, bufsize - off, "%s", D3D8_HLSL_GLOW_FADE("current", "input.tex0.xy", "GlowFade"));
     off += snprintf(buf + off, bufsize - off, "%s", g_ps_end);
 }
 
@@ -543,8 +635,8 @@ static RhiBuffer *g_ps_cb = NULL;       /* PS constant buffer */
  * The texture object declarations must match the dimensions of the SRVs
  * bound at each stage, so the PS is recompiled when the set of
  * 2D/cube/volume textures changes. Practically only a handful of
- * signatures ever occur; the alpha test bit can double them, hence 32. */
-#define FF_PS_CACHE_SIZE 32
+ * signatures ever occur; the bits above the textures can double them, hence 64. */
+#define FF_PS_CACHE_SIZE 64
 
 typedef struct {
     UINT       sig;
@@ -607,8 +699,8 @@ static RhiShader *ff_ps_get_shader(UINT sig)
 }
 
 /* Compute the per-stage texture signature from the textures currently
- * bound to the pixel shader stages, and the alpha test bit from the render
- * states. */
+ * bound to the pixel shader stages, and the alpha test, mip bias and glow
+ * fade bits from the states. */
 static UINT ff_ps_compute_signature(void)
 {
     UINT sig = d3d8_alpha_test_can_reject(d3d8_GetRenderStates()) ? FF_PS_SIG_ALPHA_TEST : 0;
@@ -621,9 +713,13 @@ static UINT ff_ps_compute_signature(void)
             D3DRESOURCETYPE type = IDirect3DBaseTexture8_GetType(tex);
             if (type == D3DRTYPE_CUBETEXTURE)      dim = 1;
             else if (type == D3DRTYPE_VOLUMETEXTURE) dim = 2;
+            if (d3d8_lod_bias((DWORD)i) != 0.0f)
+                sig |= FF_PS_SIG_LOD_BIAS;
         }
         sig |= dim << (i * 2);
     }
+    if (d3d8_glow_fade(NULL))
+        sig |= FF_PS_SIG_GLOW_FADE;
     return sig;
 }
 
@@ -677,6 +773,8 @@ typedef struct {
     UINT  stage_alpha[4][4];     /* [stage][x=alphaarg1, y=alphaarg2, z=0, w=0] */
     UINT  alpha_only[4];
     float tex_scale[4][4];       /* [stage][1/w, 1/h, 0, 0] for a linear texture, else 1 */
+    float lod_bias[4];           /* read only with FF_PS_SIG_LOD_BIAS */
+    float glow_fade[4];          /* read only with FF_PS_SIG_GLOW_FADE */
 } PSConstants;
 
 /* ================================================================
@@ -1313,6 +1411,9 @@ void d3d8_shaders_prepare_draw(DWORD handle)
         if (rs && rs[D3DRS_SPECULARENABLE])
             pc->ps_flags |= 4;
 
+        if (!d3d8_glow_fade(pc->glow_fade))
+            memset(pc->glow_fade, 0, sizeof pc->glow_fade);
+
         /* Per-stage texture state */
         for (stage = 0; stage < 4; stage++) {
             IDirect3DBaseTexture8 *tex = d3d8_GetStageTexture(stage);
@@ -1320,6 +1421,7 @@ void d3d8_shaders_prepare_draw(DWORD handle)
             const DWORD *tss = d3d8_GetTSS(stage);
             UINT w = 0, h = 0;
             pc->alpha_only[stage] = format == D3DFMT_A8 || format == D3DFMT_LIN_A8;
+            pc->lod_bias[stage] = d3d8_lod_bias((DWORD)stage);
             /* Linear textures are addressed in texels on the NV2A; see
              * NV2APSConstants.tex_scale in d3d8_combiners.h. */
             pc->tex_scale[stage][0] = pc->tex_scale[stage][1] = 1.0f;

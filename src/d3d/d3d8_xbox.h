@@ -1491,6 +1491,16 @@ void xbox_D3D8InterpEnd(void);
    register and nothing is taken for affine. */
 void xbox_D3D8SetInterpRegisters(int projection, int affine_first, int affine_count);
 
+/* Glows that reach the eye. A sprite added onto the picture (destination
+ * blend ONE, through a perspective projection) and spawned at the camera
+ * covers the whole view: TimeSplitters 2's plasma bolts, sixteen sprites 1.6
+ * to 2.1 units across, 0.02 to 1.1 in front of the eye of a player they hit,
+ * washed the screen white for one to four frames. The pixels of such a draw
+ * fade where its sprite is larger than the view, by distance: nothing left
+ * at `from` units in front of the eye or nearer, all of it from `to`. 0, 0
+ * (the default): as the title draws them. */
+void xbox_D3D8SetGlowFade(float from, float to);
+
 /* And a whole transform: model, view and projection in one 4-register
    matrix at `first` (-1 none), which a title's programs read straight into
    the position -- neither the projection alone nor affine, so the two

@@ -277,7 +277,16 @@ typedef struct NV2ACombinerState {
      * at most twice the shaders, not eight times. Set per draw from the
      * render states, like `shadow`, not from the token. */
     BYTE alpha_test;
-    BYTE key_pad[3];   /* zero: part of the key bytes, so never left unset */
+
+    /* --- Mip bias --- */
+    /* 1 when a stage that samples has a mip bias (D3DTSS_MIPMAPLODBIAS,
+     * d3d8_lod_bias): only then does the shader add it to each sample, so
+     * every other shader keeps its text and its place in the shader cache.
+     * The bias itself stays a uniform. Set per draw, like `alpha_test`. */
+    BYTE lod_bias;
+    /* 1 for a glow that fades near the eye (d3d8_glow_fade): likewise. */
+    BYTE glow_fade;
+    BYTE key_pad[1];   /* zero: part of the key bytes, so never left unset */
 
     /* Everything above decides the generated shader and is its cache key
      * (NV2A_COMBINER_KEY_BYTES). Everything below is uploaded to the
@@ -337,6 +346,10 @@ typedef struct NV2APSConstants {
     UINT  fog_src;
     UINT  fog_range;                        /* range fog: |distance| */
     UINT  fog_pad[2];
+    /* Per-stage mip bias, read only by a shader with NV2ACombinerState's
+     * lod_bias set. Last, so the shaders without it declare nothing new. */
+    float lod_bias[NV2A_MAX_TEXTURES];
+    float glow_fade[4];                  /* d3d8_glow_fade; with glow_fade set */
 } NV2APSConstants;
 
 /* NV2APSConstants.fog_src. The fog unit sits before the combiners, so their

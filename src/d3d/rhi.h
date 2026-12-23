@@ -238,7 +238,7 @@ typedef struct {
 typedef struct {
     uint32_t filter;                    /* RHI_FILTER_* (D3D11 encoding) */
     uint32_t address_u, address_v, address_w;
-    float    mip_lod_bias;
+    float    mip_lod_bias;                  /* not on Metal; a title's goes in the shader (d3d8_lod_bias) */
     uint32_t max_anisotropy;
     uint32_t compare;                   /* RHI_CMP_* */
     float    border[4];

@@ -134,15 +134,21 @@ static int ps_dump_limit(void)
  * result is kept until the next parse. Only this path calls the lookup in
  * the runtime, so the entry cannot be evicted while it is held.
  *
- * One per alpha test variant (NV2ACombinerState.alpha_test, indexed by it):
- * titles switch the alpha test between draws that share a pixel shader, and
- * the variant is the only structural field that changes without a parse or
- * a shadow-stage change, both of which forget the pair. */
-static RhiShader *g_last_shader[2];
+ * One per alpha test, mip bias and glow fade variant (NV2ACombinerState's
+ * alpha_test, lod_bias and glow_fade, indexed by last_shader_slot): titles
+ * switch them between draws that share a pixel shader, and they are the only
+ * structural fields that change without a parse or a shadow-stage change,
+ * both of which forget them all. */
+static RhiShader *g_last_shader[8];
+
+static int last_shader_slot(const NV2ACombinerState *state)
+{
+    return (state->alpha_test ? 1 : 0) + (state->lod_bias ? 2 : 0) + (state->glow_fade ? 4 : 0);
+}
 
 static void forget_last_shaders(void)
 {
-    g_last_shader[0] = g_last_shader[1] = NULL;
+    memset(g_last_shader, 0, sizeof g_last_shader);
 }
 
 /* ================================================================
@@ -853,7 +859,11 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
     EMIT("    uint4  shadow_func;\n");    /* x: D3DCMPFUNC, y: compare reversed */
     EMIT("    float4 fog_params;\n");     /* start, end, density, D3DFOGMODE */
     EMIT("    uint4  fog_src;\n");        /* x: NV2A_FOG_SRC_*, y: range fog */
+    if (state->lod_bias || state->glow_fade)
+        EMIT("    float4 lod_bias;\n    float4 glow_fade;\n");
     EMIT("};\n\n");
+    if (state->lod_bias)
+        EMIT(D3D8_HLSL_LOD_BIAS("lod_bias"));
 
     /* ---- Input structure ----
      *
@@ -863,8 +873,8 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
      * (d3d8_shaders.c's fixed function, d3d8_vsh.c's programs) and every
      * pixel stage (this one and d3d8_shaders.c's) declares the same
      * interface: four float4 texture coordinates, the fog factor at
-     * TEXCOORD4, then the view position at TEXCOORD5 (which this one does
-     * not read). The coordinates here used to be float3 while the programs
+     * TEXCOORD4, then the view position at TEXCOORD5 (of which this one
+     * reads w alone, for a glow's fade). The coordinates here used to be float3 while the programs
      * wrote float4: the compiler packed `fog` into TEXCOORD3's spare w, and
      * under a vertex program every combiner read oT3.w -- 1.0 unless the
      * program wrote it -- as its fog factor. */
@@ -1269,6 +1279,8 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
         ;
     if (i < NV2A_MAX_TEXTURES)
         EMIT("    if (shadow_func.z) return float4(shadow_dbg, shadow_dbg, shadow_dbg, 1.0);\n");
+    if (state->glow_fade)
+        EMIT(D3D8_HLSL_GLOW_FADE("result", "input.tc0.xy", "glow_fade"));
     EMIT("    return result;\n");
     EMIT("}\n");
 
@@ -1401,10 +1413,9 @@ RhiShader *d3d8_combiners_get_shader(const NV2ACombinerState *state)
 
         entry = &g_cache[lru_slot];
         if (entry->shader) {
-            if (g_last_shader[0] == entry->shader)
-                g_last_shader[0] = NULL;
-            if (g_last_shader[1] == entry->shader)
-                g_last_shader[1] = NULL;
+            for (int v = 0; v < (int)(sizeof g_last_shader / sizeof g_last_shader[0]); v++)
+                if (g_last_shader[v] == entry->shader)
+                    g_last_shader[v] = NULL;
             rhi_shader_destroy(entry->shader);
             entry->shader = NULL;
         }
@@ -1550,11 +1561,19 @@ BOOL d3d8_combiners_prepare_draw(void)
      * toggles them between draws that share a pixel shader. Each variant
      * keeps its own remembered shader, so a toggle costs no lookup. */
     g_combiner_state.alpha_test = d3d8_alpha_test_can_reject(rs) ? 1 : 0;
+    g_combiner_state.lod_bias = 0;
+    for (i = 0; i < NV2A_MAX_TEXTURES; i++)
+        if (g_combiner_state.tex_mode[i] != NV2A_TEXMODE_NONE && d3d8_lod_bias((DWORD)i) != 0.0f)
+            g_combiner_state.lod_bias = 1;
+    g_combiner_state.glow_fade = d3d8_glow_fade(NULL) ? 1 : 0;
 
     /* Get or compile the pixel shader for this combiner state */
-    if (!g_last_shader[g_combiner_state.alpha_test])
-        g_last_shader[g_combiner_state.alpha_test] = d3d8_combiners_get_shader(&g_combiner_state);
-    ps = g_last_shader[g_combiner_state.alpha_test];
+    {
+        int slot = last_shader_slot(&g_combiner_state);
+        if (!g_last_shader[slot])
+            g_last_shader[slot] = d3d8_combiners_get_shader(&g_combiner_state);
+        ps = g_last_shader[slot];
+    }
 
     /* Under RECOMP_D3D8_PS_DUMP, say which shader each draw actually binds.
      * Printed only when it changes, so the log stays readable and still
@@ -1633,12 +1652,15 @@ BOOL d3d8_combiners_prepare_draw(void)
             if (rs[D3DRS_FOGTABLEMODE] != D3DFOG_NONE)
                 cb->fog_src = program ? NV2A_FOG_SRC_PROGRAM_TABLE : NV2A_FOG_SRC_VIEW_TABLE;
         }
+        if (!d3d8_glow_fade(cb->glow_fade))
+            memset(cb->glow_fade, 0, sizeof cb->glow_fade);
         for (i = 0; i < NV2A_MAX_TEXTURES; i++) {
             IDirect3DBaseTexture8 *tex = d3d8_GetStageTexture(i);
             D3DFORMAT format = d3d8_base_format(tex);
             UINT w = 0, h = 0;
 
             cb->alpha_only[i] = format == D3DFMT_A8 || format == D3DFMT_LIN_A8;
+            cb->lod_bias[i] = d3d8_lod_bias((DWORD)i);
             /* Linear textures are addressed in texels on the NV2A; see
              * NV2APSConstants.tex_scale. */
             cb->tex_scale[i][0] = cb->tex_scale[i][1] = 1.0f;

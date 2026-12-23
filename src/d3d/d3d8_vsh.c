@@ -1025,8 +1025,10 @@ int d3d8_vsh_generate_hlsl(const NV2AVshProgram *program,
         "    o.oT3  = oT3;\n"
         "    o.oFog = oFog.x;\n"
         /* Table fog reads -viewpos.z (or its length, for range fog) as the
-         * distance; on the Xbox that distance is the program's oFog. */
-        "    o.oViewPos = float4(0, 0, -oFog.x, 1);\n"
+         * distance; on the Xbox that distance is the program's oFog. Its w
+         * is the vertex's distance in front of the eye, which a glow fades
+         * by (D3D8_HLSL_GLOW_FADE). */
+        "    o.oViewPos = float4(0, 0, -oFog.x, oPos.w);\n"
         "    o.oPts = oPts.x;\n"
         "    o.oB0  = saturate(oB0);\n"
         "    o.oB1  = saturate(oB1);\n"

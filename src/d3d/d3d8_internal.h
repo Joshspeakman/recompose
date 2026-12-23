@@ -439,6 +439,50 @@ void    d3d8_states_shutdown(void);
 void    d3d8_states_apply(void);
 float   d3d8_depth_bias_scale(void);     /* RECOMP_D3D8_DEPTH_BIAS, 1 unless set */
 
+/* A stage's mip bias (D3DTSS_MIPMAPLODBIAS), 0 where the stage has no mip
+ * filter. Applied in the pixel shader, not by the sampler: Metal samplers
+ * had none before macOS 26, the one added there changed nothing when set
+ * (M1 Pro, macOS 27, compared with a bias of +3), and MoltenVK reports it
+ * missing.
+ *
+ * D3D8_HLSL_LOD_BIAS goes after the constant buffer of a shader that needs
+ * it, given the name of the float4 there: from then on tex<i>.Sample(samp<i>,
+ * uv) adds stage i's bias. */
+float   d3d8_lod_bias(DWORD stage);
+#define D3D8_HLSL_LOD_BIAS(name)                        \
+    "#define BIAS_samp0 " name ".x\n"                   \
+    "#define BIAS_samp1 " name ".y\n"                   \
+    "#define BIAS_samp2 " name ".z\n"                   \
+    "#define BIAS_samp3 " name ".w\n"                   \
+    "#define Sample(s, uv) SampleBias(s, uv, BIAS_##s)\n\n"
+
+/* Whether the draw about to be made is a glow that fades out as it reaches
+ * the eye (xbox_D3D8SetGlowFade), and its constants: where the fade starts,
+ * one over its length, the view's width in pixels (negative when the blend
+ * takes the source's alpha) and its height. d3d8_glow_view: that size, as
+ * the viewport is set. d3d8_glow_sprites: whether the draw is a list of
+ * quads, each a sprite. A trail (a strip) is left as it is: its coordinates
+ * change at another rate in each triangle, which showed as rays.
+ *
+ * D3D8_HLSL_GLOW_FADE goes last in the pixel shader of such a draw, given
+ * its result, stage 0's coordinates and the name of that float4. A pixel
+ * fades when it is near the eye (viewpos.w, the vertex program's own w) and
+ * its sprite is larger than the view: how many of the sprite would fit
+ * across the view, from the coordinates' change per pixel, one or fewer
+ * fading fully and three or more not at all. So the flames of a gun, small and
+ * as near, stay. */
+int     d3d8_glow_fade(float out[4]);
+void    d3d8_glow_view(float width, float height);
+void    d3d8_glow_sprites(int on);
+#define D3D8_HLSL_GLOW_FADE(result, uv, name)                                     \
+    "    float2 glow = float2((input.viewpos.w - " name ".x) * " name ".y,\n"        \
+    "        (max(length(ddx(" uv ")) * abs(" name ".z),\n"                         \
+    "             length(ddy(" uv ")) * " name ".w) - 1.0) / 2.0);\n"               \
+    "    glow = saturate(glow);\n"                                                 \
+    "    glow = glow * glow * (3.0 - 2.0 * glow);\n"                                \
+    "    if (" name ".z < 0.0) " result ".a *= max(glow.x, glow.y);\n"              \
+    "    else " result ".rgb *= max(glow.x, glow.y);\n"
+
 /* Create sampler state from TSS and apply to slot */
 void    d3d8_states_apply_sampler(DWORD stage);
 

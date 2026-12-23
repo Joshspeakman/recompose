@@ -2318,80 +2318,6 @@ static int soften_pass(const void *verts, UINT stride, UINT count, void **out)
     return 1;
 }
 
-/*
- * reduce_flashes (RECOMP_REDUCE_FLASHES=1; OFF by default, for testing
- * only): an additive glow sprite that reaches behind the camera's near
- * plane is left out. Not ready: each vertex's depth is worked out from the
- * registers frame interpolation names, and many of a title's effect
- * programs transform through others, so smoke, light shafts and sights
- * near the camera were left out too (TS2's corridor sweep, 24 Nov 2026:
- * thousands of draws a minute, half of them read as behind the eye while
- * the game showed them in front). Telling such a glow apart needs the
- * depth the program itself puts out. A glow
- * spawned at the camera -- TimeSplitters 2's plasma bolt, on the frame it
- * leaves the gun -- is clipped to what is in front of the eye, and that is
- * the whole view: the screen washed white for a frame, again and again
- * while the trigger was held, which read as the screen blinking (24 Nov
- * 2026: draw 237 of the frame, one 64x32 glow sprite added at full
- * strength, took the picture's mean from 82 to 138). Only draws added onto
- * the picture (destination blend ONE) through a 3D program whose
- * declaration has a float position first; the depth of each vertex from
- * the title's model-view and projection registers (the ones it named for
- * frame interpolation).
- */
-static int reduce_flashes(void)
-{
-    static int on = -1;
-
-    if (on < 0) {
-        const char *v = recomp_config_lookup("RECOMP_REDUCE_FLASHES", "reduce_flashes");
-        on = v && (strcmp(v, "1") == 0 || strcmp(v, "on") == 0);
-    }
-    return on;
-}
-
-static int glow_through_camera(const void *verts, UINT stride, UINT count)
-{
-    const DWORD *rs = d3d8_GetRenderStates();
-    const D3D8VshInput *decl = NULL;
-    const DWORD *code;
-    const float *m0, *m1, *m2, *pw;
-    DWORD handle = g_device_state.vertex_shader;
-    int length, n = 0, proj, first, groups, i;
-    UINT v;
-
-    if (!reduce_flashes() || !rs || !rs[D3DRS_ALPHABLENDENABLE] ||
-        rs[D3DRS_DESTBLEND] != D3DBLEND_ONE || handle < 0x10000u || count < 3)
-        return 0;
-    d3d8_vsh_interp_registers(&proj, &first, &groups);
-    if (proj < 0 || first < 0 || groups < 4)
-        return 0;
-    if (!d3d8_vsh_get_slot((int)(handle - 0x10000u), NULL, &code, &length, &decl, &n) || !decl)
-        return 0;
-    for (i = 0; i < n && !(decl[i].offset == 0 && (decl[i].format == RHI_FORMAT_R32G32B32_FLOAT ||
-                                                   decl[i].format == RHI_FORMAT_R32G32B32A32_FLOAT)); i++)
-        ;
-    if (i == n || stride < 12)
-        return 0;
-    m0 = d3d8_vsh_constant(first);
-    m1 = d3d8_vsh_constant(first + 1);
-    m2 = d3d8_vsh_constant(first + 2);
-    pw = d3d8_vsh_constant(proj + 3);            /* the row that makes w */
-    if (!m0 || !m1 || !m2 || !pw || pw[2] == 0.0f)
-        return 0;
-    for (v = 0; v < count; v++) {
-        const float *p = (const float *)((const uint8_t *)verts + (size_t)v * stride);
-        float cx = m0[0] * p[0] + m0[1] * p[1] + m0[2] * p[2] + m0[3];
-        float cy = m1[0] * p[0] + m1[1] * p[1] + m1[2] * p[2] + m1[3];
-        float cz = m2[0] * p[0] + m2[1] * p[1] + m2[2] * p[2] + m2[3];
-        float w = pw[0] * cx + pw[1] * cy + pw[2] * cz + pw[3];
-
-        if (w < 0.05f)
-            return 1;                            /* at or behind the eye */
-    }
-    return 0;
-}
-
 static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIVETYPE PrimitiveType, UINT PrimitiveCount, const void *pVertexData, UINT VertexStreamZeroStride)
 {
     (void)self;
@@ -2409,8 +2335,6 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
             n0 = PrimitiveCount * 4;
         else if (PrimitiveType == D3DPT_TRIANGLEFAN)
             n0 = PrimitiveCount + 2;
-        if (glow_through_camera(pVertexData, VertexStreamZeroStride, n0))
-            return S_OK;
         switch (soften_pass(pVertexData, VertexStreamZeroStride, n0, &softened)) {
         case 2:
             return S_OK;
@@ -2453,7 +2377,9 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
     rhi_set_vertex_buffer(0, g_up_vertex_ring.buffer, VertexStreamZeroStride, ring_offset);
 
     /* Vertex shader: try programmable VS first, fall back to FVF fixed-function */
+    d3d8_glow_sprites(PrimitiveType == D3DPT_QUADLIST);
     d3d8_shaders_prepare_draw(g_device_state.vertex_shader);  /* VS, then the combiner PS or the fixed-function one */
+    d3d8_glow_sprites(0);
 
     /* Where a screen-space draw goes in widescreen: squeezed to 4:3 with
      * the HUD, or spanning the picture like a backdrop or a fade. After
@@ -2938,6 +2864,7 @@ static void apply_host_viewport(void)
     }
 
     rhi_set_viewports(1, &hv);
+    d3d8_glow_view(hv.width, hv.height);
 }
 
 /* Called once per draw, from the shader path that knows which kind of

@@ -226,11 +226,16 @@ int main(int argc, char **argv)
     }
     for (seed = first; seed < first + count; seed++) {
         NV2ACombinerState state;
-        int len, r, at;
+        int len, r, at, v;
 
         build(seed, &state);
-        for (at = 0; at < 2; at++) {
+        for (v = 0; v < 8; v++) {
+            /* The alpha test, and the mip bias and the glow fade the shader
+             * holds only when a draw asks for them. */
+            at = v & 1;
             state.alpha_test = (BYTE)at;
+            state.lod_bias = (BYTE)(v >> 1 & 1);
+            state.glow_fade = (BYTE)(v >> 2);
             len = d3d8_combiners_generate_hlsl(&state, hlsl, (int)sizeof hlsl);
             checks++;
             if (len <= 0) {
@@ -244,6 +249,13 @@ int main(int argc, char **argv)
                 failures++;
                 printf("FAIL seed %u alpha test %d: the source %s a discard\n", seed, at,
                        at ? "lacks" : "contains");
+                continue;
+            }
+            if ((strstr(hlsl, "SampleBias") != NULL) != state.lod_bias ||
+                (strstr(hlsl, "float2 glow") != NULL) != state.glow_fade) {
+                failures++;
+                printf("FAIL seed %u: mip bias %d or glow fade %d, and the source has it otherwise\n",
+                       seed, state.lod_bias, state.glow_fade);
                 continue;
             }
             r = compile(hlsl, len, err, sizeof err);
@@ -261,6 +273,6 @@ int main(int argc, char **argv)
         }
     }
     printf("nv2a_combiners_hlsl: %d shaders (%u configurations, each without and with the "
-           "alpha test), %d failed\n", checks, (unsigned)count, failures);
+           "alpha test, the mip bias and the glow fade), %d failed\n", checks, (unsigned)count, failures);
     return failures ? 1 : 0;
 }

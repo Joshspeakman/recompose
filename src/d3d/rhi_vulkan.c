@@ -1408,9 +1408,10 @@ static int create_device(void)
     }
     vkGetPhysicalDeviceFeatures2(V.pd, &have);
     /* Of the portability subset's gaps, one reaches this renderer: a
-     * sampler's LOD bias (D3DTSS_MIPMAPLODBIAS), which Metal has no per-
-     * sampler equivalent for. It is left at zero there, said once at the
-     * first sampler that asks. The rest (triangle fans, point fill, the
+     * sampler's LOD bias, which Metal has no per-sampler equivalent for. It
+     * is left at zero there, said once at the first sampler that asks; a
+     * title's own (D3DTSS_MIPMAPLODBIAS) never comes this way, being added
+     * in the pixel shader (d3d8_lod_bias). The rest (triangle fans, point fill, the
      * tessellation modes) are things the renderer never asks for. */
     V.feat_lod_bias = !portability || have_ps.samplerMipLodBias;
     if (!have13.dynamicRendering || !have13.synchronization2 || !have13.maintenance4 ||
